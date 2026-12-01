@@ -1,0 +1,38 @@
+name: Mon APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Préparer Java et Gradle
+        uses: ./.github/actions/prepare-ci-gradle
+        with:
+          cache-scope: mon-apk
+          persist-configuration-cache: 'false'
+
+      - name: Préparer le SDK Android
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Compiler l'APK
+        run: |
+          ./gradlew :androidApp:assembleDebug --no-daemon --max-workers=4 \
+            "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+
+      - name: Envoyer l'APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: mon-apk
+          path: androidApp/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
