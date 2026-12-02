@@ -448,6 +448,165 @@ jobs:
                ("import androidx.compose.material3.ShortNavigationBarItem\n",
                 "import androidx.compose.material3.ShortNavigationBarItem\nimport androidx.compose.material3.ShortNavigationBarItemDefaults\n"))
 
+
+          # ---------- Bibliothèque façon Spotify : en-tête, pastilles, tri, tailles de lignes ----------
+          NEW_HEADER = r"""@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+          @Composable
+          private fun LibraryHeader(
+              text: LibraryContentText,
+              selectedFilter: LibraryFilter?,
+              isGridView: Boolean,
+              sortType: LibrarySortType,
+              isSearchOpen: Boolean,
+              onSearchToggle: () -> Unit,
+              onFilterChange: (LibraryFilter?) -> Unit,
+              onGridViewChange: (Boolean) -> Unit,
+          ) {
+              var sortExpanded by remember { mutableStateOf(false) }
+              var sortMenuOffset by remember { mutableStateOf(IntOffset.Zero) }
+              val sortingFilter = selectedFilter?.let { LibraryFilterType.valueOf(it.name) } ?: LibraryFilterType.ALL
+              val accountInitial = Settings.shared.accountName.trim().firstOrNull()?.uppercase() ?: "B"
+              val chipOptions =
+                  listOf(
+                      LibraryFilter.PLAYLISTS,
+                      LibraryFilter.ALBUMS,
+                      LibraryFilter.ARTISTS,
+                      LibraryFilter.TRACKS,
+                      LibraryFilter.PODCASTS,
+                  ).filterNot { it == LibraryFilter.PODCASTS && Settings.shared.hidePodcasts }
+              Column(Modifier.fillMaxWidth()) {
+                  Row(
+                      Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 12.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                      Box(
+                          Modifier.size(34.dp).clip(CircleShape).background(Color(0xFFF573A0)),
+                          contentAlignment = Alignment.Center,
+                      ) {
+                          Text(accountInitial, color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                      }
+                      Text(
+                          "Bibliothèque",
+                          fontSize = 24.sp,
+                          fontWeight = FontWeight.Bold,
+                          color = MaterialTheme.colorScheme.onSurface,
+                          modifier = Modifier.weight(1f).padding(start = 12.dp),
+                      )
+                      IconButton(onClick = onSearchToggle) {
+                          Icon(
+                              if (isSearchOpen) MetrolistIcons.Default.Close else MetrolistIcons.Default.Search,
+                              contentDescription = text.search,
+                              modifier = Modifier.size(28.dp),
+                          )
+                      }
+                  }
+                  LazyRow(
+                      contentPadding = PaddingValues(horizontal = 8.dp),
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                      items(chipOptions) { filter ->
+                          val selected = filter == selectedFilter
+                          Box(
+                              Modifier
+                                  .height(34.dp)
+                                  .clip(CircleShape)
+                                  .background(if (selected) MaterialTheme.colorScheme.primary else Color(0xFF2A2A2A))
+                                  .clickable { onFilterChange(if (selected) null else filter) }
+                                  .padding(horizontal = 16.dp),
+                              contentAlignment = Alignment.Center,
+                          ) {
+                              Text(
+                                  text.filterLabels.getValue(filter),
+                                  fontSize = 14.sp,
+                                  fontWeight = FontWeight.Medium,
+                                  color = if (selected) Color.Black else Color.White,
+                              )
+                          }
+                      }
+                  }
+                  Row(
+                      Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                      Box(Modifier.weight(1f, fill = false).trackPressPosition { sortMenuOffset = it.round() }) {
+                          Row(
+                              Modifier.clip(RoundedCornerShape(8.dp)).clickable { sortExpanded = true }.padding(vertical = 8.dp),
+                              verticalAlignment = Alignment.CenterVertically,
+                          ) {
+                              Column {
+                                  Icon(
+                                      MetrolistIcons.Outlined.KeyboardArrowDown,
+                                      contentDescription = null,
+                                      modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = 180f },
+                                  )
+                                  Icon(
+                                      MetrolistIcons.Outlined.KeyboardArrowDown,
+                                      contentDescription = null,
+                                      modifier = Modifier.size(16.dp).offset(y = (-6).dp),
+                                  )
+                              }
+                              Text(
+                                  text.sortLabels.getValue(sortType),
+                                  fontSize = 14.sp,
+                                  fontWeight = FontWeight.SemiBold,
+                                  color = MaterialTheme.colorScheme.onSurface,
+                                  maxLines = 1,
+                                  modifier = Modifier.padding(start = 10.dp),
+                              )
+                          }
+                          ExpressiveSelectionMenu(
+                              expanded = sortExpanded,
+                              onDismissRequest = { sortExpanded = false },
+                              anchorOffset = sortMenuOffset,
+                              options = LibrarySortType.entries.filter { it.isAvailableFor(selectedFilter) },
+                              selectedOption = sortType,
+                              optionLabel = { text.sortLabels.getValue(it) },
+                              onOptionSelected = { option ->
+                                  Settings.shared.setLibrarySorting(
+                                      sortingFilter,
+                                      LibrarySorting(LibraryContentSort.valueOf(option.name), option.defaultDirection),
+                                  )
+                              },
+                          )
+                      }
+                      Spacer(Modifier.weight(1f))
+                      IconButton(onClick = { onGridViewChange(!isGridView) }) {
+                          Icon(
+                              if (isGridView) MetrolistIcons.AutoMirrored.Outlined.List else MetrolistIcons.Default.GridView,
+                              contentDescription = if (isGridView) text.list else text.grid,
+                              modifier = Modifier.size(24.dp),
+                          )
+                      }
+                  }
+              }
+          }
+
+          """
+          _p = f"{K}/ui/screens/LibraryContent.kt"
+          _t = base_text(_p)
+          _a = _t.index("@OptIn(ExperimentalMaterial3ExpressiveApi::class)\n@Composable\nprivate fun LibraryHeader(")
+          _b = _t.index("private fun LibrarySortType.isAvailableFor")
+          assert _t.count("private fun LibraryHeader(") == 1
+          _t = _t[:_a] + NEW_HEADER + _t[_b:]
+          for _imp in ["androidx.compose.foundation.lazy.LazyRow", "androidx.compose.foundation.lazy.items",
+                       "androidx.compose.foundation.clickable", "androidx.compose.foundation.background",
+                       "androidx.compose.foundation.layout.offset", "androidx.compose.foundation.layout.Spacer",
+                       "androidx.compose.foundation.layout.size", "androidx.compose.foundation.layout.height",
+                       "androidx.compose.foundation.shape.CircleShape", "androidx.compose.foundation.shape.RoundedCornerShape",
+                       "androidx.compose.material3.IconButton", "androidx.compose.ui.draw.clip",
+                       "androidx.compose.ui.graphics.Color", "androidx.compose.ui.graphics.graphicsLayer",
+                       "androidx.compose.ui.text.font.FontWeight", "androidx.compose.ui.unit.sp",
+                       "androidx.compose.ui.unit.dp", "androidx.compose.ui.unit.IntOffset", "androidx.compose.ui.unit.round"]:
+              _line = f"import {_imp}\n"
+              if _line not in _t:
+                  _t = _t.replace("\nimport ", "\n" + _line + "import ", 1)
+          write(_p, _t)
+          print("modifié :", _p)
+
+          edit(f"{K}/constants/Dimensions.kt",
+               ("val ListItemHeight = 64.dp", "val ListItemHeight = 85.dp"),
+               ("val ListThumbnailSize = 48.dp", "val ListThumbnailSize = 68.dp"))
+
           print("Toutes les modifications ont été appliquées.")
           PYEOF
           python3 /tmp/bansi_patch.py
