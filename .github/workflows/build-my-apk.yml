@@ -438,7 +438,8 @@ jobs:
                           colors =
                               ShortNavigationBarItemDefaults.colors(
                                   selectedIconColor = MaterialTheme.colorScheme.onSurface,
-                                  selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                  selectedTextColorTopIconPosition = MaterialTheme.colorScheme.onSurface,
+                                  selectedTextColorStartIconPosition = MaterialTheme.colorScheme.onSurface,
                                   selectedIndicatorColor = Color.Transparent,
                                   unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                   unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
