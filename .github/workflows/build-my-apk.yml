@@ -34,10 +34,13 @@ jobs:
                   print("Base du fork :", _base_sha)
               return subprocess.check_output(["git", "show", f"{_base_sha}:{path}"], text=True)
 
+          _modified = set()
+
           def write(path, text):
               p = pathlib.Path(path)
               p.parent.mkdir(parents=True, exist_ok=True)
               p.write_text(text, encoding="utf-8")
+              _modified.add(path)
 
           def once(text, old, new, path):
               n = text.count(old)
@@ -46,7 +49,7 @@ jobs:
               return text.replace(old, new)
 
           def edit(path, *pairs):
-              t = base_text(path)
+              t = pathlib.Path(path).read_text(encoding="utf-8") if path in _modified else base_text(path)
               for old, new in pairs:
                   t = once(t, old, new, path)
               write(path, t)
@@ -465,7 +468,6 @@ jobs:
               var sortExpanded by remember { mutableStateOf(false) }
               var sortMenuOffset by remember { mutableStateOf(IntOffset.Zero) }
               val sortingFilter = selectedFilter?.let { LibraryFilterType.valueOf(it.name) } ?: LibraryFilterType.ALL
-              val accountInitial = Settings.shared.accountName.trim().firstOrNull()?.uppercase() ?: "B"
               val chipOptions =
                   listOf(
                       LibraryFilter.PLAYLISTS,
@@ -475,31 +477,7 @@ jobs:
                       LibraryFilter.PODCASTS,
                   ).filterNot { it == LibraryFilter.PODCASTS && Settings.shared.hidePodcasts }
               Column(Modifier.fillMaxWidth()) {
-                  Row(
-                      Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 12.dp),
-                      verticalAlignment = Alignment.CenterVertically,
-                  ) {
-                      Box(
-                          Modifier.size(34.dp).clip(CircleShape).background(Color(0xFFF573A0)),
-                          contentAlignment = Alignment.Center,
-                      ) {
-                          Text(accountInitial, color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                      }
-                      Text(
-                          "Bibliothèque",
-                          fontSize = 24.sp,
-                          fontWeight = FontWeight.Bold,
-                          color = MaterialTheme.colorScheme.onSurface,
-                          modifier = Modifier.weight(1f).padding(start = 12.dp),
-                      )
-                      IconButton(onClick = onSearchToggle) {
-                          Icon(
-                              if (isSearchOpen) MetrolistIcons.Default.Close else MetrolistIcons.Default.Search,
-                              contentDescription = text.search,
-                              modifier = Modifier.size(28.dp),
-                          )
-                      }
-                  }
+                  Spacer(Modifier.height(4.dp))
                   LazyRow(
                       contentPadding = PaddingValues(horizontal = 8.dp),
                       horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -570,6 +548,13 @@ jobs:
                           )
                       }
                       Spacer(Modifier.weight(1f))
+                      IconButton(onClick = onSearchToggle) {
+                          Icon(
+                              if (isSearchOpen) MetrolistIcons.Default.Close else MetrolistIcons.Default.Search,
+                              contentDescription = text.search,
+                              modifier = Modifier.size(24.dp),
+                          )
+                      }
                       IconButton(onClick = { onGridViewChange(!isGridView) }) {
                           Icon(
                               if (isGridView) MetrolistIcons.AutoMirrored.Outlined.List else MetrolistIcons.Default.GridView,
@@ -607,9 +592,60 @@ jobs:
                ("val ListItemHeight = 64.dp", "val ListItemHeight = 85.dp"),
                ("val ListThumbnailSize = 48.dp", "val ListThumbnailSize = 68.dp"))
 
+
+          # ---------- Barre du haut façon Spotify (Accueil / Bibliothèque) ----------
+          _app = f"{A}/ui/MetrolistApp.kt"
+          _t = pathlib.Path(_app).read_text(encoding="utf-8") if _app in _modified else base_text(_app)
+          _old_home = """                                                                Screen.Home -> {
+                                                                              stringResource(Res.string.home)
+                                                                          }
+          """
+          _t = once(_t, _old_home, """                                                                Screen.Home -> {
+                                                                              ""
+                                                                          }
+          """, _app)
+          _old_bar = """                                                    TopAppBar(
+                                                                  expandedHeight = TabTopBarHeight,
+                                                                  navigationIcon = {
+                                                                  },
+                                                                  title = topBarTitle,
+                                                                  subtitle = topBarSubtitle,
+                                                                  actions = topBarActions,
+          """
+          _new_bar = """                                                    val spotifyStyleTab =
+                                                                  navigationState.topLevelRoute == Screen.Home ||
+                                                                      navigationState.topLevelRoute == Screen.Library
+                                                              val emptyTopBarActions: @Composable RowScope.() -> Unit = {}
+                                                              TopAppBar(
+                                                                  expandedHeight = TabTopBarHeight,
+                                                                  navigationIcon = {
+                                                                      if (spotifyStyleTab && !hasDesktopCaption) {
+                                                                          appAccountButton(Modifier)
+                                                                      }
+                                                                  },
+                                                                  title = topBarTitle,
+                                                                  subtitle = topBarSubtitle,
+                                                                  actions = if (spotifyStyleTab) emptyTopBarActions else topBarActions,
+          """
+          _t = once(_t, _old_bar, _new_bar, _app)
+          _i = _t.index(_new_bar)
+          _seg = _t[_i:_i + 2600]
+          assert _seg.count("MaterialTheme.colorScheme.surfaceContainer") >= 2, "couleurs de la barre du haut introuvables"
+          _seg2 = _seg.replace("MaterialTheme.colorScheme.surfaceContainer", "MaterialTheme.colorScheme.background")
+          _t = _t[:_i] + _seg2 + _t[_i + 2600:]
+          if "import androidx.compose.foundation.layout.RowScope\n" not in _t:
+              _t = _t.replace("\nimport ", "\nimport androidx.compose.foundation.layout.RowScope\nimport ", 1)
+          write(_app, _t)
+          print("modifié :", _app)
+
           print("Toutes les modifications ont été appliquées.")
           PYEOF
           python3 /tmp/bansi_patch.py
+
+      - name: Clé de signature fixe (pour pouvoir mettre à jour sans désinstaller)
+        run: |
+          mkdir -p ~/.android
+          echo 'MIIKdgIBAzCCCiAGCSqGSIb3DQEHAaCCChEEggoNMIIKCTCCBcAGCSqGSIb3DQEHAaCCBbEEggWtMIIFqTCCBaUGCyqGSIb3DQEMCgECoIIFQDCCBTwwZgYJKoZIhvcNAQUNMFkwOAYJKoZIhvcNAQUMMCsEFJ/BLUOoP6Aq3FyWjkXfqmVzo5FjAgInEAIBIDAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQpqBOHzMJDLd6WKrojHU3DgSCBNDWect/ILy5EJ2YIeH5S6zMC5sf1EgKebUjy/rr1PlNdTE7YTyN5miks9g7exlhNzeKH+6VRWcNLZ4HVx+PVdUGKRjO520aejygilkZInPPEY2dWulzhb2XPlqZMYDdH4u0OCWYuSQg3eADf0SjifT5em7JbML8WLVuHPUPeNP7YOR8IZew5EiZ+ncmpd7AOaOabNX4FURzzK1eFaqwSovpHELuiHLHcuTkXst2SRv0OVh3e7oUhOLgtMxEvR40g87EEcGGszY0BI6VwRzb3z5G2YWG9dHAaMKJNFM7oua6H4ghOwvPcfIUjuQj4XGP1rUmN1v3Yvx0eBuLx5H/lPwZIpAkpfr/WhRJNT/qpvaaj8KNOvB5NG7vZJfuRDjCMFjvz+w3v6V2KiOZEz39YyUCQz7UifbyQW83MOY3hRaAgTTVFqO8Deiz6mx7GiiiS9LK/uWK9AHc0LcRCU/JlTHLg1kISJPKggkxmZvSKqDvU79P0uAW9x51BCrjw0rz9vvjRpN+sjHbLZSqg5zZMf3BT0pM+dwm1KIvB0d2RJR+GCPBY6LVDkhu0C9ruqE6X2T1zTLw4Xsun9n/sD9Vy0blT5E64IlucwZIA+WJPUFfDOzZNispwoUeaplFT45nA9sIu9AZyTh5Uvc29GTFe7Iq6rTVVAoYdvsuAcfFDKv0d+Lj/jKrGaI52sD6YSSv3eLGlMDxz72DCTkR3nd6Tzp84lwUMGKUUBKnW+dRmdBCkXjq2RV0tmCP/LO1uxOJnsZcXVyeBs3nj1QSDZsCalu0BDptE7JZmIq9kyu+pyqQCDc8MDjrrsQA+cQ2le9nhWZRobqmQDgCvbK6u44RMjw3NexPYqMlASFn99pwrdPsZBLEMpt9gR69lW1sFrNJhcPHtRQAEyTVsGnnqKqMIZ0UOlmYNlBWoz+ntkeTKn1JSagq4hBqZRN+nR3656hEf7Dh+uGt938GDEjvm0NCNWO1k/72Tlihy8i772uNcDOsNln+4X5Mou7ce3xWu7I7SPrbX8Wb8oEVpH/lm4vAGnny/eNJFnLSooHkaKxVjvPfX/7mxBKNx4zfNW5B9c1Maj/6RB5BQNEkDHfYd2Jsx8SW1W/xTSLlyzT8EGYXeEGBVKfKGas+C6Jdxvpkd5Zk//X9RINdA+GYEhBgVBJY/C2UPGCZPtNqrZHnGTFQuZJo2Sab2JaOwfOnPsFaYm5TS326BVp6qf0qxuHFU7vYxZrSmf6QH8Mzkx7AKMDrUrKj+CyjMxvI5qv1GWEo6m4LiZCK11NDc5f8phoy0YFHinNnxJbLI8Z7v210y4PbadXyHbzxEZ0qPqzk8POjX4X7Q8KeRQ6+txfhbxP3SOkQrTU3Kxj1IzNCps4PdEWEqY/DZhRkOtUp1EcW0F1cOPLgFuZLjm1KXckv7XpjnYiQFb/htoSomVbTuBPqytE5WGDqFFDj2dot0thv9FpDI0GSWBuYz2E8yWKCQCsqo2kiasnZ1mOM/Afwmaro4uNmo4k/jrJsJ+myA4WpSwEjufX5mExx1LHwGQBsO2psVhgJDAn021VcbJTqWQHFpY3lP2tzvo8kd73+QuUyvM5v5UZtEz8BYNXMOrL09T1c9dns1BE+ns3fBS+HKoXy63GYiZ/3XjFSMC0GCSqGSIb3DQEJFDEgHh4AYQBuAGQAcgBvAGkAZABkAGUAYgB1AGcAawBlAHkwIQYJKoZIhvcNAQkVMRQEElRpbWUgMTc5NjI0ODkxMTA4NDCCBEEGCSqGSIb3DQEHBqCCBDIwggQuAgEAMIIEJwYJKoZIhvcNAQcBMGYGCSqGSIb3DQEFDTBZMDgGCSqGSIb3DQEFDDArBBSVm5AqYozYKl5PMBPPABZScGViawICJxACASAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEJDXorp1WKQk/EnjLUZXl2OAggOwZZIFpjHkQH9Rg1nlqmozfEF0RWQbjMumy5FMPG+RJ6dkz/xt+hFNyeifqTcrtmuQAxGS+oIWgHrkc9kQKov0EvXoF9OEQ83qk9m/+KgQ4E/aRLqWsBSm4iDsetHpZfIetEA+KfDGevFcIAhMUkiaqObsJcFeomLj6nxsD6CKhwbwFDQew0ecvFV4Vk5HHsJf3pRYaH82k8cBMtLbMmA2Y5KaMOTYR4pRCm3bkhRDmpnCezFdCwXOe1zmhfhjbmpI+usbpfioJUC0ILJaFn+QvbCz24WmvE1yUWaL2vyvkYfY5FbnTJbjNWKF4WgqdwoZO+f0FY9wmJfM4ViMPOG/6OOm/qWHwfd0Im8IP2fbSHVzs3nKJ8EiDFqrutn8WB1/S8bUiJZQOfykVEZ/OLYavmAk/iZVWGq1N+hH3f7E3yarIIiiKWqL/XZjIiYNoS8Xtqo694t4tVByMDPAsMZ8OdMO68Kki2gU2XWo4uAy036wEsUJ6L+CV+UgFHORuL/WND029FgItPiCfsFSAhJN8bDCpRlgzAv3aZ/82Su8zI96Dm45GVsOptkZdK0biXiI7EDh7HcFeXleNVewCd9ssf0DR7YWvAbWIW8n9DT2vB7vyQJ0/hTeP5w6auPNwOK6DLwrpciRkBvG+GfpnUVtfgSG30O/xBOmjfn9PhZMcq8Dr2Or+zZgdgOMf3NcOnz+7U+04dJoxfoKldvwl5CMRTncYa7uENmDlEBJl9cHjzR6C43ZvKonmI/xkPYTmShpnaW5rH0/0XudoJi2gx88cau3LGwMeiQ5cIGAH7Fiw585HCjjvvP6lwjepXzrJqj2YzJO8kx8z90r89C//FKeKUHEjKB2rcGT/40J+XvAbhD5zfSiOCWqCl0HvMMEb5kh3U420xPxDfV76CXbx6Vac7h5g6n5CS3+s+YmAL6pN5aS82xB2Exh0+hWUrimzJuqWjLaxtgHCfK7Y9QtFXWBmSL2BDeiR3ifMWOUnHvUUkTS/8IRQWwB6CKdEVDKnMML84SNXdjH84H88vAi0vcs+LflHmh2H3aNw/tyKraHv8KOXK6ojySaPqj4Bo2FvFe2tHUMm5wLsxYVYANANRmVUSMeDOyCNjNfAIkH9VkaGXdhHaQXSzGrRqFS9D4ROd5gVw3lOP9ZXJW/e/CHXQSeiEkuHT+S14NrPU/vArRNwbgKOw13ESmHuCkCbXTlHIX/wXU3NwkQnObckSJ7SF1qO26GcoLwFlGPoeiabRTcKO0wTTAxMA0GCWCGSAFlAwQCAQUABCCcUne7JyiWnOChasvIlpyA1FB4E4jrOuG0ChLlBzb6agQUbnUj+5szCzA5JQ4cuzk2VK86J2UCAicQ' | base64 -d > ~/.android/debug.keystore
 
       - name: Préparer Java et Gradle
         uses: ./.github/actions/prepare-ci-gradle
