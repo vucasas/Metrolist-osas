@@ -194,6 +194,14 @@ fun libraryAutoPlaylists(hasNewUploads: Boolean = false): List<LibraryAutoPlayli
     val newLabel = stringResource(Res.string.new_label)
     val playlists =
         buildList {
+            add(
+                LibraryAutoPlaylist(
+                    "listen_later",
+                    "À écouter plus tard",
+                    "Albums, EPs et singles mis de côté",
+                    MetrolistIcons.AutoMirrored.Outlined.QueueMusic,
+                ),
+            )
             if (Settings.shared.showLikedPlaylist) {
                 add(
                     LibraryAutoPlaylist(

@@ -177,6 +177,9 @@ sealed class Screen : NavKey {
     data class AutoPlaylist(
         val type: String,
     ) : Screen()
+
+    @Serializable
+    data object ListenLater : Screen()
 }
 
 val Screen.navigationId: String?

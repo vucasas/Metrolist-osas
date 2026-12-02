@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -200,6 +199,7 @@ import com.metrolist.android.ui.screens.AboutArtistScreen
 import com.metrolist.android.ui.screens.AlbumScreen
 import com.metrolist.android.ui.screens.ArtistScreenHost
 import com.metrolist.android.ui.screens.AutoPlaylistScreen
+import com.metrolist.android.ui.screens.ListenLaterScreen
 import com.metrolist.android.ui.screens.BrowseScreen
 import com.metrolist.android.ui.screens.DownloadsScreen
 import com.metrolist.android.ui.screens.HistoryScreen
@@ -302,7 +302,6 @@ import com.metrolist.shared.playlistimport.PlaylistImportProgressCard
 import com.metrolist.shared.playlistimport.PlaylistImportStatusManager
 import com.metrolist.shared.scrobble.ScrobbleSessions
 import com.metrolist.shared.settings.MiniPlayerType
-import com.metrolist.shared.settings.ResumeOnOpenMode
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.settings.defaultOpenTabRoot
 import com.metrolist.shared.settings.defaultOpenTabScreen
@@ -317,7 +316,6 @@ import com.metrolist.shared.ui.YouTubeSyncSnackbar
 import com.metrolist.shared.ui.components.AlertDialog
 import com.metrolist.shared.ui.components.BottomSheet
 import com.metrolist.shared.ui.components.DISMISSED_ANCHOR
-import com.metrolist.shared.ui.components.DynamicNotificationPill
 import com.metrolist.shared.ui.components.EXPANDED_ANCHOR
 import com.metrolist.shared.ui.components.LocalDownloadedSongIds
 import com.metrolist.shared.ui.components.PopupContent
@@ -773,29 +771,17 @@ fun MetrolistApp(
             }
         }
 
-        LaunchedEffect(playerConnection) {
-            if (!continuePlaybackPromptHandled) {
-                playerConnection.refreshPersistedPreview()
-            }
-        }
-
-        val resumeOnOpenMode = Settings.shared.resumeOnOpenMode
-        val pendingContinuePlayback = Settings.shared.pendingContinuePlayback
-        LaunchedEffect(currentSong, isPlaying, pendingContinuePlayback, resumeOnOpenMode) {
+        LaunchedEffect(currentSong, isPlaying) {
+            val shouldOffer =
+                Settings.shared.promptContinuePlayback && Settings.shared.pendingContinuePlayback
             if (
-                resumeOnOpenMode != ResumeOnOpenMode.NOTHING &&
-                pendingContinuePlayback &&
+                shouldOffer &&
                 !continuePlaybackPromptHandled &&
                 currentSong != null &&
                 !isPlaying
             ) {
                 continuePlaybackPromptHandled = true
-                if (resumeOnOpenMode == ResumeOnOpenMode.CONTINUE) {
-                    playerConnection.clearPendingContinuePlayback(consumePersistedState = false)
-                    playerConnection.play()
-                } else {
-                    showContinuePlaybackPrompt = true
-                }
+                showContinuePlaybackPrompt = true
             }
         }
 
@@ -1252,10 +1238,7 @@ fun MetrolistApp(
                                 navigator.navigate(Screen.ListenTogether)
                             }
 
-                            is IncomingDestination.Updates -> {
-                                destination.installError?.let { error ->
-                                    AppUpdateManager.restoreInstallFailure(error, destination.attemptToken)
-                                }
+                            IncomingDestination.Updates -> {
                                 navigator.navigate(Screen.UpdateDetails)
                             }
 
@@ -1993,34 +1976,16 @@ fun MetrolistApp(
                         modifier =
                             Modifier
                                 .align(
-                                    if (isPlayerExpandedOrExpanding) {
-                                        Alignment.TopCenter
-                                    } else {
-                                        Alignment.BottomCenter
-                                    },
-                                ).windowInsetsPadding(
-                                    if (isPlayerExpandedOrExpanding) {
-                                        WindowInsets.statusBars
-                                            .union(WindowInsets.displayCutout.only(WindowInsetsSides.Top))
-                                            .union(horizontalSystemBars.only(WindowInsetsSides.Horizontal))
-                                    } else {
-                                        horizontalSystemBars.only(WindowInsetsSides.Horizontal)
-                                    },
-                                ).padding(
-                                    if (isPlayerExpandedOrExpanding) {
-                                        PaddingValues(top = 12.dp, start = 16.dp, end = 16.dp)
-                                    } else {
-                                        PaddingValues(bottom = miniPlayerCollapsedBound + 16.dp)
-                                    },
-                                ).zIndex(100f),
-                    ) { snackbarData ->
-                        DynamicNotificationPill(snackbarData)
-                    }
+                                    Alignment.BottomCenter,
+                                ).windowInsetsPadding(horizontalSystemBars.only(WindowInsetsSides.Horizontal))
+                                .padding(bottom = miniPlayerCollapsedBound + 16.dp)
+                                .zIndex(100f),
+                    )
 
                     PopupVisibility(visible = showContinuePlaybackPrompt) {
                         AlertDialog(
                             onDismissRequest = {
-                                playerConnection.clearPendingContinuePlayback(consumePersistedState = true)
+                                Settings.shared.pendingContinuePlayback = false
                                 showContinuePlaybackPrompt = false
                             },
                             title = { Text(stringResource(Res.string.continue_playback_title)) },
@@ -2035,9 +2000,11 @@ fun MetrolistApp(
                             confirmButton = {
                                 TextButton(
                                     onClick = {
-                                        playerConnection.clearPendingContinuePlayback(consumePersistedState = false)
+                                        Settings.shared.pendingContinuePlayback = false
                                         showContinuePlaybackPrompt = false
-                                        playerConnection.play()
+                                        if (!playerConnection.isPlaying.value) {
+                                            playerConnection.togglePlayPause()
+                                        }
                                     },
                                     shapes = ButtonDefaults.shapes(),
                                 ) {
@@ -2047,7 +2014,7 @@ fun MetrolistApp(
                             dismissButton = {
                                 TextButton(
                                     onClick = {
-                                        playerConnection.clearPendingContinuePlayback(consumePersistedState = true)
+                                        Settings.shared.pendingContinuePlayback = false
                                         showContinuePlaybackPrompt = false
                                     },
                                     shapes = ButtonDefaults.shapes(),
@@ -2308,10 +2275,7 @@ sealed class IncomingDestination {
 
     object ListenTogetherRoom : IncomingDestination()
 
-    data class Updates(
-        val installError: String? = null,
-        val attemptToken: String? = null,
-    ) : IncomingDestination()
+    object Updates : IncomingDestination()
 
     object Settings : IncomingDestination()
 
@@ -2396,56 +2360,18 @@ fun Intent.toIncomingDestination(): IncomingDestination? {
     urls.firstNotNullOfOrNull(::incomingUrlDestination)?.let { return it }
 
     return when (action) {
-        MainActivity.ACTION_SEARCH -> {
-            IncomingDestination.Search(null)
-        }
-
-        MainActivity.ACTION_LIBRARY -> {
-            IncomingDestination.Library
-        }
-
-        MainActivity.ACTION_PLAYLIST_IMPORT -> {
-            IncomingDestination.PlaylistImport(getStringExtra(MainActivity.EXTRA_IMPORT_RESULT_MESSAGE))
-        }
-
-        MainActivity.ACTION_DOWNLOADS -> {
-            IncomingDestination.Downloads
-        }
-
-        MainActivity.ACTION_LISTEN_TOGETHER -> {
-            IncomingDestination.ListenTogetherRoom
-        }
-
-        MainActivity.ACTION_UPDATES -> {
-            IncomingDestination.Updates(
-                installError = getStringExtra(MainActivity.EXTRA_UPDATE_INSTALL_ERROR),
-                attemptToken = getStringExtra(MainActivity.EXTRA_UPDATE_INSTALL_ATTEMPT),
-            )
-        }
-
-        MainActivity.ACTION_LOGIN -> {
-            IncomingDestination.Login
-        }
-
-        Intent.ACTION_APPLICATION_PREFERENCES -> {
-            IncomingDestination.Settings
-        }
-
-        MainActivity.ACTION_BACKUP_RESTORE -> {
-            IncomingDestination.BackupRestore
-        }
-
-        MainActivity.ACTION_RECOGNITION -> {
-            IncomingDestination.Recognition
-        }
-
-        MainActivity.ACTION_LASTFM -> {
-            IncomingDestination.LastFm
-        }
-
-        else -> {
-            null
-        }
+        MainActivity.ACTION_SEARCH -> IncomingDestination.Search(null)
+        MainActivity.ACTION_LIBRARY -> IncomingDestination.Library
+        MainActivity.ACTION_PLAYLIST_IMPORT -> IncomingDestination.PlaylistImport(getStringExtra(MainActivity.EXTRA_IMPORT_RESULT_MESSAGE))
+        MainActivity.ACTION_DOWNLOADS -> IncomingDestination.Downloads
+        MainActivity.ACTION_LISTEN_TOGETHER -> IncomingDestination.ListenTogetherRoom
+        MainActivity.ACTION_UPDATES -> IncomingDestination.Updates
+        MainActivity.ACTION_LOGIN -> IncomingDestination.Login
+        Intent.ACTION_APPLICATION_PREFERENCES -> IncomingDestination.Settings
+        MainActivity.ACTION_BACKUP_RESTORE -> IncomingDestination.BackupRestore
+        MainActivity.ACTION_RECOGNITION -> IncomingDestination.Recognition
+        MainActivity.ACTION_LASTFM -> IncomingDestination.LastFm
+        else -> null
     }
 }
 
@@ -2636,7 +2562,11 @@ fun getEntryProvider(
                 onNavigateToAutoPlaylist = { type ->
                     // Keep podcast auto playlists on the Library stack so Back returns to the podcast library.
                     navigator.navigate(Screen.Library)
-                    navigator.navigate(Screen.AutoPlaylist(type))
+                    if (type == "listen_later") {
+                        navigator.navigate(Screen.ListenLater)
+                    } else {
+                        navigator.navigate(Screen.AutoPlaylist(type))
+                    }
                 },
             )
         }
@@ -2793,6 +2723,13 @@ fun getEntryProvider(
                 podcastId = podcast.id,
                 onNavigateBack = { navigator.goBack() },
                 onChannelClick = { navigator.navigate(Screen.Artist(it)) },
+            )
+        }
+
+        entry<Screen.ListenLater>(metadata = navTabMetadata) {
+            ListenLaterScreen(
+                onBackClick = { navigator.goBack() },
+                onAlbumClick = { albumId -> navigator.navigate(Screen.Album(albumId)) },
             )
         }
 

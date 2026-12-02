@@ -14,6 +14,10 @@ import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.home_load_item_failed
 import com.metrolist.shared.model.AlbumItem
 import com.metrolist.shared.model.SongItem
+import com.metrolist.shared.library.ListenLaterStore
+import com.metrolist.shared.ui.components.PlayerMenuAction
+import com.metrolist.shared.ui.icons.MetrolistIcons
+import com.metrolist.shared.ui.navigation.AlbumSeed
 import com.metrolist.shared.ui.menu.MediaDownloadState
 import com.metrolist.shared.ui.menu.MediaMenuSheetContent
 import com.metrolist.shared.ui.menu.albumMediaMenuModel
@@ -47,6 +51,7 @@ fun AlbumMenu(
     val context = LocalContext.current
     val download = rememberMediaDownloadAction(album, onDismiss, onDownload, loadSongs)
     val pin = rememberSpeedDialToggle(album)
+    val inListenLater = ListenLaterStore.contains(album.id)
     val model =
         albumMediaMenuModel(
             album = album,
@@ -95,6 +100,27 @@ fun AlbumMenu(
             onHideFromLibrary = onHideFromLibrary,
             onExport = onExport,
             onGoToArtist = onGoToArtist,
+            additionalActions =
+                listOf(
+                    PlayerMenuAction(
+                        icon = MetrolistIcons.AutoMirrored.Outlined.QueueMusic,
+                        title = if (inListenLater) "Retirer de « À écouter plus tard »" else "Ajouter à « À écouter plus tard »",
+                        onClick = {
+                            if (inListenLater) {
+                                ListenLaterStore.remove(album.id)
+                            } else {
+                                ListenLaterStore.add(AlbumSeed(album.id, album.title, album.thumbnail))
+                            }
+                            Toast
+                                .makeText(
+                                    context,
+                                    if (inListenLater) "Retiré de « À écouter plus tard »" else "Ajouté à « À écouter plus tard »",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            onDismiss()
+                        },
+                    ),
+                ),
         )
     MediaMenuBottomSheet(model = model, onDismissRequest = onDismiss, canDismiss = { !loadingPlaylistSongs && !download.isConfirming() }) {
         MediaMenuSheetContent(model)
