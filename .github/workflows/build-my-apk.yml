@@ -1142,6 +1142,225 @@ jobs:
               remove(PLAYER_FILE)
               write(f"{K}/ui/player/PlayerScreen.kt", base_text(f"{K}/ui/player/PlayerScreen.kt"))
 
+
+          # ---------- Accueil façon Spotify ----------
+          HOME_FILE = f"{K}/ui/screens/SpotifyHome.kt"
+          if "home" not in SKIP:
+              write(HOME_FILE, r"""package com.metrolist.shared.ui.screens
+
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.PaddingValues
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.Spacer
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.height
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.foundation.layout.width
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.LazyListScope
+          import androidx.compose.foundation.lazy.LazyListState
+          import androidx.compose.foundation.lazy.LazyRow
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.Composable
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+          import androidx.compose.ui.input.nestedscroll.nestedScroll
+          import androidx.compose.ui.layout.ContentScale
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.style.TextOverflow
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import com.metrolist.shared.model.AlbumItem
+          import com.metrolist.shared.model.ArtistItem
+          import com.metrolist.shared.model.PlaylistItem
+          import com.metrolist.shared.model.SongItem
+          import com.metrolist.shared.model.YTItem
+          import com.metrolist.shared.model.displayThumbnailUrl
+          import com.metrolist.shared.ui.components.images.AsyncImage
+
+          private fun YTItem.bansiSubtitle(): String =
+              when (this) {
+                  is SongItem -> artists.joinToString(", ") { it.name }
+                  is AlbumItem -> {
+                      val by = artists.joinToString(", ") { it.name }
+                      val kind = type ?: "Album"
+                      if (by.isBlank()) kind else "$kind • $by"
+                  }
+                  is PlaylistItem -> author?.let { "Playlist • $it" } ?: "Playlist"
+                  is ArtistItem -> "Artiste"
+                  else -> ""
+              }
+
+          @Composable
+          internal fun SpotifyHomeList(
+              shelves: List<HomeShelf>,
+              onItemClick: (YTItem) -> Unit,
+              listState: LazyListState,
+              contentPadding: PaddingValues,
+              nestedScrollConnection: NestedScrollConnection,
+              header: (LazyListScope.(Boolean) -> Unit)?,
+              modifier: Modifier = Modifier,
+          ) {
+              LazyColumn(
+                  state = listState,
+                  modifier = modifier.fillMaxSize().nestedScroll(nestedScrollConnection),
+                  contentPadding = contentPadding,
+              ) {
+                  header?.invoke(this, false)
+                  val quick = shelves.firstOrNull { it.style == HomeShelfStyle.SPEED_DIAL }
+                  if (quick != null && quick.items.isNotEmpty()) {
+                      item(key = "bansi_quick_grid") {
+                          BansiQuickGrid(quick.items.take(8), onItemClick)
+                      }
+                  }
+                  shelves
+                      .filter {
+                          it.style != HomeShelfStyle.SPEED_DIAL &&
+                              it.style != HomeShelfStyle.MOOD_AND_GENRES &&
+                              it.items.isNotEmpty()
+                      }.forEachIndexed { index, shelf ->
+                          item(key = "bansi_shelf_" + index + "_" + shelf.key) {
+                              BansiShelf(shelf, onItemClick)
+                          }
+                      }
+                  item(key = "bansi_bottom_space") { Spacer(Modifier.height(24.dp)) }
+              }
+          }
+
+          @Composable
+          private fun BansiQuickGrid(
+              items: List<YTItem>,
+              onItemClick: (YTItem) -> Unit,
+          ) {
+              Column(
+                  Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 12.dp),
+                  verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                  items.chunked(2).forEach { pair ->
+                      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                          pair.forEach { item ->
+                              Row(
+                                  Modifier
+                                      .weight(1f)
+                                      .height(56.dp)
+                                      .clip(RoundedCornerShape(4.dp))
+                                      .background(Color(0xFF2A2A2A))
+                                      .clickable { onItemClick(item) },
+                                  verticalAlignment = Alignment.CenterVertically,
+                              ) {
+                                  AsyncImage(
+                                      url = item.displayThumbnailUrl,
+                                      contentDescription = null,
+                                      contentScale = ContentScale.Crop,
+                                      modifier = Modifier.size(56.dp),
+                                  )
+                                  Text(
+                                      item.title,
+                                      color = Color.White,
+                                      fontSize = 13.sp,
+                                      fontWeight = FontWeight.Bold,
+                                      maxLines = 2,
+                                      overflow = TextOverflow.Ellipsis,
+                                      modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                                  )
+                              }
+                          }
+                          if (pair.size == 1) Spacer(Modifier.weight(1f))
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun BansiShelf(
+              shelf: HomeShelf,
+              onItemClick: (YTItem) -> Unit,
+          ) {
+              Column(Modifier.fillMaxWidth().padding(top = 28.dp)) {
+                  Text(
+                      shelf.title,
+                      color = Color.White,
+                      fontSize = 22.sp,
+                      fontWeight = FontWeight.Bold,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                  )
+                  LazyRow(
+                      contentPadding = PaddingValues(horizontal = 16.dp),
+                      horizontalArrangement = Arrangement.spacedBy(12.dp),
+                  ) {
+                      items(shelf.items) { item ->
+                          Column(Modifier.width(148.dp).clickable { onItemClick(item) }) {
+                              AsyncImage(
+                                  url = item.displayThumbnailUrl,
+                                  contentDescription = null,
+                                  contentScale = ContentScale.Crop,
+                                  modifier =
+                                      Modifier
+                                          .size(148.dp)
+                                          .clip(if (item is ArtistItem) CircleShape else RoundedCornerShape(4.dp)),
+                              )
+                              Text(
+                                  item.title,
+                                  color = Color.White,
+                                  fontSize = 14.sp,
+                                  fontWeight = FontWeight.Bold,
+                                  maxLines = 2,
+                                  overflow = TextOverflow.Ellipsis,
+                                  modifier = Modifier.padding(top = 8.dp),
+                              )
+                              val sub = item.bansiSubtitle()
+                              if (sub.isNotBlank()) {
+                                  Text(
+                                      sub,
+                                      color = Color(0xFFB3B3B3),
+                                      fontSize = 13.sp,
+                                      maxLines = 2,
+                                      overflow = TextOverflow.Ellipsis,
+                                      modifier = Modifier.padding(top = 2.dp),
+                                  )
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+          """)
+              edit(f"{K}/ui/screens/HomeContent.kt",
+                   ("""            shelves ?: (shelfCache ?: localShelfCache).build(uiState, text, maxWidth)
+
+          """, """            shelves ?: (shelfCache ?: localShelfCache).build(uiState, text, maxWidth)
+
+                  if (com.metrolist.shared.ui.BANSI_SPOTIFY_UI && !isWide) {
+                      SpotifyHomeList(
+                          shelves = effectiveShelves,
+                          onItemClick = onItemClick,
+                          listState = listState,
+                          contentPadding = contentPadding,
+                          nestedScrollConnection = paginationScrollConnection,
+                          header = header,
+                      )
+                      return@BoxWithConstraints
+                  }
+
+          """))
+          else:
+              remove(HOME_FILE)
+              write(f"{K}/ui/screens/HomeContent.kt", base_text(f"{K}/ui/screens/HomeContent.kt"))
+
           print("Toutes les modifications ont été appliquées.")
           PYEOF
 
@@ -1165,19 +1384,28 @@ jobs:
         run: |
           set +e
           mkdir -p /tmp/logs
-          n=0
-          for skip in "" "player" "mini" "player,mini"; do
-            n=$((n+1))
+          skip=""
+          add() { case ",$skip," in *",$1,"*) ;; *) skip="${skip:+$skip,}$1";; esac; }
+          for n in 1 2 3 4 5; do
             echo "=== Tentative $n (modules désactivés : ${skip:-aucun}) ==="
             BANSI_SKIP="$skip" python3 /tmp/bansi_patch.py || exit 1
+            log=/tmp/logs/tentative_$n.log
             ./gradlew :androidApp:assembleDebug --no-daemon --max-workers=4 \
-              "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8" 2>&1 | tee /tmp/logs/tentative_$n.log
+              "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8" 2>&1 | tee "$log"
             if [ "${PIPESTATUS[0]}" -eq 0 ]; then
               echo "OK - modules désactivés : ${skip:-aucun}" > /tmp/logs/resultat.txt
               exit 0
             fi
+            before="$skip"
+            grep -qE "SpotifyPlayerScreen|ui/player/PlayerScreen" "$log" && add player
+            grep -qE "SpotifyMiniPlayer|ExpressiveMiniPlayer" "$log" && add mini
+            grep -qE "SpotifyHome|screens/HomeContent" "$log" && add home
+            if [ "$skip" = "$before" ]; then
+              echo "Erreur hors des modules désactivables : arrêt." | tee /tmp/logs/resultat.txt
+              exit 1
+            fi
           done
-          echo "ECHEC de toutes les tentatives" > /tmp/logs/resultat.txt
+          echo "ECHEC" > /tmp/logs/resultat.txt
           exit 1
 
       - name: Envoyer l'APK
