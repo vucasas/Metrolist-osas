@@ -389,10 +389,10 @@ jobs:
 
           # ---------- Lancement instantané des sons ----------
           edit(f"{A}/playback/PlaybackLoadControl.kt",
-               ("fun createPlaybackLoadControl(bufferForPlaybackMs: Int = 2_000)", "fun createPlaybackLoadControl(bufferForPlaybackMs: Int = 250)"))
+               ("fun createPlaybackLoadControl(bufferForPlaybackMs: Int = 2_000)", "fun createPlaybackLoadControl(bufferForPlaybackMs: Int = 0)"))
           edit(f"{A}/playback/ExoPlaybackPlayer.kt",
-               ("        bufferForPlaybackMs: Int = 2_000,\n", "        bufferForPlaybackMs: Int = 250,\n"),
-               ("private const val SWITCH_READY_BUFFER_MS = 500L", "private const val SWITCH_READY_BUFFER_MS = 250L"))
+               ("        bufferForPlaybackMs: Int = 2_000,\n", "        bufferForPlaybackMs: Int = 0,\n"),
+               ("private const val SWITCH_READY_BUFFER_MS = 500L", "private const val SWITCH_READY_BUFFER_MS = 0L"))
 
           # ---------- Plus de mention « Metrolist » dans les textes ----------
           import glob
