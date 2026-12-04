@@ -377,10 +377,10 @@ jobs:
                ('''    buildTypes {
                   release {
                       isMinifyEnabled = true''', '''    signingConfigs.getByName("debug").apply {
-                  storeFile = file("bansi-debug.keystore")
-                  storePassword = "android"
-                  keyAlias = "androiddebugkey"
-                  keyPassword = "android"
+                  this.storeFile = file("bansi-debug.keystore")
+                  this.storePassword = "android"
+                  this.keyAlias = "androiddebugkey"
+                  this.keyPassword = "android"
               }
 
               buildTypes {
