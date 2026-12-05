@@ -334,7 +334,7 @@ jobs:
           write("androidApp/src/main/res/drawable/ic_launcher_foreground.xml", r'''<?xml version="1.0" encoding="utf-8"?>
           <inset xmlns:android="http://schemas.android.com/apk/res/android"
               android:drawable="@drawable/bansi_logo"
-              android:inset="18%" />
+              android:inset="23%" />
           ''')
           write("androidApp/src/main/res/drawable/app_icon_original_background.xml", r'''<?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
@@ -395,7 +395,7 @@ jobs:
                ("fun createPlaybackLoadControl(bufferForPlaybackMs: Int = 2_000)", "fun createPlaybackLoadControl(bufferForPlaybackMs: Int = 0)"))
           edit(f"{A}/playback/ExoPlaybackPlayer.kt",
                ("        bufferForPlaybackMs: Int = 2_000,\n", "        bufferForPlaybackMs: Int = 0,\n"),
-               ("private const val SWITCH_READY_BUFFER_MS = 500L", "private const val SWITCH_READY_BUFFER_MS = 0L"))
+               ("private const val SWITCH_READY_BUFFER_MS = 500L", "private const val SWITCH_READY_BUFFER_MS = 100L"))
 
           # ---------- Plus de mention « Metrolist » dans les textes ----------
           import glob
