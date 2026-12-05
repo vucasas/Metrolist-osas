@@ -897,6 +897,7 @@ jobs:
           import androidx.compose.material3.Text
           import androidx.compose.runtime.Composable
           import androidx.compose.runtime.collectAsState
+          import androidx.compose.runtime.LaunchedEffect
           import androidx.compose.runtime.getValue
           import androidx.compose.runtime.mutableStateOf
           import androidx.compose.runtime.remember
@@ -940,7 +941,12 @@ jobs:
               val position by viewModel.currentPosition.collectAsState()
               val song = uiState.currentSong
               val duration = uiState.duration
-              val top = lerp(uiState.dominantColor, Color.Black, 0.45f)
+              var coverColor by remember { mutableStateOf<Color?>(null) }
+              LaunchedEffect(song?.displayThumbnail) {
+                  val url = song?.displayThumbnail
+                  coverColor = if (url == null) null else com.metrolist.shared.ui.BansiShare.dominant?.invoke(url)?.let { Color(it) }
+              }
+              val top = lerp(coverColor ?: uiState.dominantColor, Color.Black, 0.35f)
               val fraction = if (duration > 0L) (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
 
               Box(
@@ -1914,6 +1920,144 @@ jobs:
                       }.getOrNull()
                   }
 
+              // ------------------------------------------------------------------ profil, amis, suppression
+              data class Friend(
+                  val rowId: String,
+                  val userId: String,
+                  val username: String,
+                  val accepted: Boolean,
+                  val incoming: Boolean,
+              )
+
+              private fun rest(
+                  method: String,
+                  path: String,
+                  token: String,
+                  json: String? = null,
+              ): Response = call(method, "/rest/v1/" + path, token, json = json, extra = mapOf("Prefer" to "return=minimal"))
+
+              suspend fun myUsername(context: Context): String? =
+                  withContext(Dispatchers.IO) {
+                      runCatching {
+                          val s = session(context) ?: return@runCatching null
+                          val r = rest("GET", "profiles?select=username&user_id=eq." + s.userId, validToken(context))
+                          val arr = JSONArray(r.body.ifBlank { "[]" })
+                          if (arr.length() > 0) arr.getJSONObject(0).optString("username") else null
+                      }.getOrNull()
+                  }
+
+              suspend fun setUsername(
+                  context: Context,
+                  wanted: String,
+              ): Result<Unit> =
+                  withContext(Dispatchers.IO) {
+                      runCatching {
+                          val s = session(context) ?: error("Pas connecté.")
+                          val name = wanted.trim().lowercase()
+                          if (!Regex("^[a-z0-9_]{3,20}$").matches(name)) error("3 à 20 caractères : lettres minuscules, chiffres ou _.")
+                          val r =
+                              call(
+                                  "POST",
+                                  "/rest/v1/profiles",
+                                  validToken(context),
+                                  json = JSONObject().put("user_id", s.userId).put("username", name).toString(),
+                                  extra = mapOf("Prefer" to "resolution=merge-duplicates,return=minimal"),
+                              )
+                          if (r.code == 409) error("Ce nom d'utilisateur est déjà pris.")
+                          if (r.code !in 200..299) error("Impossible d'enregistrer (" + r.code + ").")
+                      }
+                  }
+
+              suspend fun friends(context: Context): Result<List<Friend>> =
+                  withContext(Dispatchers.IO) {
+                      runCatching {
+                          val s = session(context) ?: error("Pas connecté.")
+                          val token = validToken(context)
+                          val r =
+                              rest(
+                                  "GET",
+                                  "friendships?select=id,requester,addressee,status&or=(requester.eq." + s.userId + ",addressee.eq." + s.userId + ")",
+                                  token,
+                              )
+                          if (r.code !in 200..299) error("Liste d'amis indisponible (" + r.code + ").")
+                          val arr = JSONArray(r.body.ifBlank { "[]" })
+                          val ids = HashSet<String>()
+                          for (i in 0 until arr.length()) {
+                              val o = arr.getJSONObject(i)
+                              ids.add(if (o.getString("requester") == s.userId) o.getString("addressee") else o.getString("requester"))
+                          }
+                          val names = HashMap<String, String>()
+                          if (ids.isNotEmpty()) {
+                              val pr = rest("GET", "profiles?select=user_id,username&user_id=in.(" + ids.joinToString(",") + ")", token)
+                              val parr = JSONArray(pr.body.ifBlank { "[]" })
+                              for (i in 0 until parr.length()) {
+                                  val o = parr.getJSONObject(i)
+                                  names[o.getString("user_id")] = o.getString("username")
+                              }
+                          }
+                          val list = ArrayList<Friend>()
+                          for (i in 0 until arr.length()) {
+                              val o = arr.getJSONObject(i)
+                              val incoming = o.getString("addressee") == s.userId
+                              val other = if (incoming) o.getString("requester") else o.getString("addressee")
+                              list.add(Friend(o.getString("id"), other, names[other] ?: "inconnu", o.getString("status") == "accepted", incoming))
+                          }
+                          list
+                      }
+                  }
+
+              suspend fun sendRequest(
+                  context: Context,
+                  username: String,
+              ): Result<String> =
+                  withContext(Dispatchers.IO) {
+                      runCatching {
+                          val s = session(context) ?: error("Pas connecté.")
+                          val token = validToken(context)
+                          val name = username.trim().lowercase().removePrefix("@")
+                          val r = rest("GET", "profiles?select=user_id&username=eq." + name, token)
+                          val arr = JSONArray(r.body.ifBlank { "[]" })
+                          if (arr.length() == 0) error("Aucun utilisateur avec ce nom.")
+                          val id = arr.getJSONObject(0).getString("user_id")
+                          if (id == s.userId) error("C'est ton propre nom !")
+                          val post = rest("POST", "friendships", token, json = JSONObject().put("addressee", id).toString())
+                          if (post.code == 409) error("Une demande existe déjà avec cette personne.")
+                          if (post.code !in 200..299) error("Demande impossible (" + post.code + ").")
+                          "Demande envoyée à @" + name
+                      }
+                  }
+
+              suspend fun acceptRequest(
+                  context: Context,
+                  rowId: String,
+              ): Result<Unit> =
+                  withContext(Dispatchers.IO) {
+                      runCatching {
+                          val r = rest("POST", "rpc/accept_friend_request", validToken(context), json = JSONObject().put("p_id", rowId).toString())
+                          if (r.code !in 200..299) error("Impossible d'accepter (" + r.code + ").")
+                      }
+                  }
+
+              suspend fun removeFriendship(
+                  context: Context,
+                  rowId: String,
+              ): Result<Unit> =
+                  withContext(Dispatchers.IO) {
+                      runCatching {
+                          val r = rest("DELETE", "friendships?id=eq." + rowId, validToken(context))
+                          if (r.code !in 200..299) error("Impossible de retirer (" + r.code + ").")
+                      }
+                  }
+
+              suspend fun deleteAccount(context: Context): Result<Unit> =
+                  withContext(Dispatchers.IO) {
+                      runCatching {
+                          val r = rest("POST", "rpc/delete_my_account", validToken(context), json = "{}")
+                          if (r.code !in 200..299) error("Suppression impossible (" + r.code + "). As-tu exécuté supabase_social.sql ?")
+                          signOut(context)
+                      }
+                  }
+
               private fun database(): MusicDatabase = GlobalContext.get().get<MusicDatabase>()
 
               suspend fun upload(
@@ -1969,6 +2113,39 @@ jobs:
                       }
                   }
           }
+
+          object CloudAutoSave {
+              private var lastSeen = 0L
+              private var lastChangeAt = 0L
+              private var dirty = false
+
+              private fun mark(db: File): Long = maxOf(db.lastModified(), File(db.path + "-wal").lastModified())
+
+              /** Appelée toutes les 15 s : dès que la base change puis reste calme 20 s, on envoie la bibliothèque. */
+              suspend fun tick(context: Context) {
+                  if (CloudSync.session(context) == null) return
+                  if (android.os.Build.VERSION.SDK_INT >= 28 && android.app.Application.getProcessName() != context.packageName) return
+                  val db = context.getDatabasePath("song.db")
+                  val m = mark(db)
+                  if (m == 0L) return
+                  val now = System.currentTimeMillis()
+                  if (lastSeen == 0L) {
+                      lastSeen = m
+                      return
+                  }
+                  if (m != lastSeen) {
+                      lastSeen = m
+                      lastChangeAt = now
+                      dirty = true
+                      return
+                  }
+                  if (dirty && now - lastChangeAt >= 20_000L) {
+                      val ok = CloudSync.upload(context, force = false).isSuccess
+                      lastSeen = mark(db)
+                      if (ok) dirty = false else lastChangeAt = now + 60_000L
+                  }
+              }
+          }
           ''')
               write(SYNC_FILES[1], r'''package com.metrolist.android.sync
 
@@ -2015,11 +2192,13 @@ jobs:
 
           import androidx.compose.foundation.layout.Arrangement
           import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.Row
           import androidx.compose.foundation.layout.fillMaxSize
           import androidx.compose.foundation.layout.fillMaxWidth
           import androidx.compose.foundation.layout.padding
           import androidx.compose.foundation.rememberScrollState
           import androidx.compose.foundation.verticalScroll
+          import androidx.compose.material3.AlertDialog
           import androidx.compose.material3.Button
           import androidx.compose.material3.ExperimentalMaterial3Api
           import androidx.compose.material3.Icon
@@ -2029,6 +2208,7 @@ jobs:
           import androidx.compose.material3.OutlinedTextField
           import androidx.compose.material3.Scaffold
           import androidx.compose.material3.Text
+          import androidx.compose.material3.TextButton
           import androidx.compose.material3.TopAppBar
           import androidx.compose.runtime.Composable
           import androidx.compose.runtime.LaunchedEffect
@@ -2037,6 +2217,7 @@ jobs:
           import androidx.compose.runtime.remember
           import androidx.compose.runtime.rememberCoroutineScope
           import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Alignment
           import androidx.compose.ui.Modifier
           import androidx.compose.ui.platform.LocalContext
           import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -2059,6 +2240,13 @@ jobs:
               var status by remember { mutableStateOf("") }
               var busy by remember { mutableStateOf(false) }
               var remoteInfo by remember { mutableStateOf("") }
+              var username by remember { mutableStateOf<String?>(null) }
+              var usernameInput by remember { mutableStateOf("") }
+              var editingUsername by remember { mutableStateOf(false) }
+              var friendInput by remember { mutableStateOf("") }
+              var friends by remember { mutableStateOf<List<CloudSync.Friend>>(emptyList()) }
+              var refresh by remember { mutableStateOf(0) }
+              var confirmDelete by remember { mutableStateOf(false) }
 
               fun run(block: suspend () -> String) {
                   scope.launch {
@@ -2066,10 +2254,11 @@ jobs:
                       status = ""
                       status = runCatching { block() }.getOrElse { it.message ?: "Erreur" }
                       busy = false
+                      refresh++
                   }
               }
 
-              LaunchedEffect(session, status) {
+              LaunchedEffect(session, refresh) {
                   if (session != null) {
                       val ms = CloudSync.remoteUpdatedMs(context)
                       remoteInfo =
@@ -2078,13 +2267,35 @@ jobs:
                           } else {
                               "Dernière sauvegarde dans le cloud : " + DateFormat.getDateTimeInstance().format(Date(ms))
                           }
+                      username = CloudSync.myUsername(context)
+                      friends = CloudSync.friends(context).getOrDefault(emptyList())
                   }
+              }
+
+              if (confirmDelete) {
+                  AlertDialog(
+                      onDismissRequest = { confirmDelete = false },
+                      title = { Text("Supprimer ton compte ?") },
+                      text = { Text("Ton compte, ta sauvegarde cloud, ton profil et tes amitiés seront effacés définitivement. Tes données locales sur ce téléphone restent.") },
+                      confirmButton = {
+                          TextButton(onClick = {
+                              confirmDelete = false
+                              run {
+                                  CloudSync.deleteAccount(context).getOrThrow()
+                                  CloudSyncWorker.cancel(context)
+                                  session = null
+                                  "Compte supprimé."
+                              }
+                          }) { Text("Supprimer", color = MaterialTheme.colorScheme.error) }
+                      },
+                      dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Annuler") } },
+                  )
               }
 
               Scaffold(
                   topBar = {
                       TopAppBar(
-                          title = { Text("Compte et synchronisation") },
+                          title = { Text("Mon compte") },
                           navigationIcon = {
                               IconButton(onClick = onBackClick) {
                                   Icon(MetrolistIcons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
@@ -2099,7 +2310,7 @@ jobs:
                   ) {
                       if (session == null) {
                           Text(
-                              "Crée un compte (e-mail + mot de passe) : toute ta bibliothèque (playlists sans limite de titres, likes, albums, artistes) est sauvegardée dans le cloud et se retrouve sur tes autres appareils.",
+                              "Crée un compte (e-mail + mot de passe) : ta bibliothèque entière (playlists sans limite, likes, albums, artistes) est sauvegardée et se retrouve sur tes autres appareils. Un e-mail de confirmation t'est envoyé.",
                               style = MaterialTheme.typography.bodyMedium,
                               color = MaterialTheme.colorScheme.onSurfaceVariant,
                           )
@@ -2144,6 +2355,91 @@ jobs:
                           ) { Text("Créer un compte") }
                       } else {
                           Text("Connecté : " + (session?.email ?: ""), style = MaterialTheme.typography.titleMedium)
+
+                          Text("Profil", style = MaterialTheme.typography.titleLarge)
+                          if (username == null || editingUsername) {
+                              OutlinedTextField(
+                                  value = usernameInput,
+                                  onValueChange = { usernameInput = it },
+                                  label = { Text("Choisis ton nom d'utilisateur") },
+                                  singleLine = true,
+                                  modifier = Modifier.fillMaxWidth(),
+                              )
+                              Button(
+                                  enabled = !busy && usernameInput.isNotBlank(),
+                                  onClick = {
+                                      run {
+                                          CloudSync.setUsername(context, usernameInput).getOrThrow()
+                                          editingUsername = false
+                                          "Nom d'utilisateur enregistré."
+                                      }
+                                  },
+                                  modifier = Modifier.fillMaxWidth(),
+                              ) { Text("Enregistrer") }
+                          } else {
+                              Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                  Text("@" + username, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                                  TextButton(onClick = {
+                                      usernameInput = username ?: ""
+                                      editingUsername = true
+                                  }) { Text("Modifier") }
+                              }
+                          }
+
+                          Text("Amis", style = MaterialTheme.typography.titleLarge)
+                          if (username == null) {
+                              Text(
+                                  "Choisis d'abord un nom d'utilisateur pour pouvoir ajouter des amis.",
+                                  style = MaterialTheme.typography.bodyMedium,
+                                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                              )
+                          } else {
+                              OutlinedTextField(
+                                  value = friendInput,
+                                  onValueChange = { friendInput = it },
+                                  label = { Text("Ajouter un ami (son nom d'utilisateur)") },
+                                  singleLine = true,
+                                  modifier = Modifier.fillMaxWidth(),
+                              )
+                              Button(
+                                  enabled = !busy && friendInput.isNotBlank(),
+                                  onClick = {
+                                      run {
+                                          val message = CloudSync.sendRequest(context, friendInput).getOrThrow()
+                                          friendInput = ""
+                                          message
+                                      }
+                                  },
+                                  modifier = Modifier.fillMaxWidth(),
+                              ) { Text("Envoyer la demande") }
+                          }
+                          friends.forEach { f ->
+                              Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                  val label =
+                                      when {
+                                          f.accepted -> "@" + f.username
+                                          f.incoming -> "@" + f.username + " veut être ton ami"
+                                          else -> "@" + f.username + " (en attente)"
+                                      }
+                                  Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                                  if (!f.accepted && f.incoming) {
+                                      TextButton(onClick = {
+                                          run {
+                                              CloudSync.acceptRequest(context, f.rowId).getOrThrow()
+                                              "Ami ajouté."
+                                          }
+                                      }) { Text("Accepter") }
+                                  }
+                                  TextButton(onClick = {
+                                      run {
+                                          CloudSync.removeFriendship(context, f.rowId).getOrThrow()
+                                          if (f.accepted) "Ami retiré." else "Demande retirée."
+                                      }
+                                  }) { Text(if (f.accepted) "Retirer" else if (f.incoming) "Refuser" else "Annuler") }
+                              }
+                          }
+
+                          Text("Synchronisation", style = MaterialTheme.typography.titleLarge)
                           Text(remoteInfo, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                           if (CloudSync.hasConflict(context)) {
                               Text(
@@ -2187,6 +2483,11 @@ jobs:
                               },
                               modifier = Modifier.fillMaxWidth(),
                           ) { Text("Se déconnecter") }
+                          TextButton(
+                              enabled = !busy,
+                              onClick = { confirmDelete = true },
+                              modifier = Modifier.fillMaxWidth(),
+                          ) { Text("Supprimer mon compte", color = MaterialTheme.colorScheme.error) }
                       }
                       if (busy) Text("En cours…", style = MaterialTheme.typography.bodyMedium)
                       if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodyMedium)
@@ -2194,6 +2495,16 @@ jobs:
               }
           }
           ''')
+              edit(f"{A}/App.kt",
+                   ("        AndroidContextProvider.applicationContext = applicationContext\n",
+                    """        AndroidContextProvider.applicationContext = applicationContext
+                  Thread {
+                      while (true) {
+                          Thread.sleep(15_000L)
+                          runCatching { kotlinx.coroutines.runBlocking { com.metrolist.android.sync.CloudAutoSave.tick(applicationContext) } }
+                      }
+                  }.apply { isDaemon = true }.start()
+          """))
               edit(f"{K}/ui/navigation/Screen.kt",
                    ("    @Serializable\n    data object ListenLater : Screen()\n",
                     "    @Serializable\n    data object ListenLater : Screen()\n\n    @Serializable\n    data object CloudSync : Screen()\n"))
@@ -2210,8 +2521,8 @@ jobs:
                       add(
                           LibraryAutoPlaylist(
                               "cloud_sync",
-                              "Compte et synchronisation",
-                              "Sauvegarde ta bibliothèque dans le cloud",
+                              "Mon compte",
+                              "Profil, amis et synchronisation",
                               MetrolistIcons.Default.Cast,
                           ),
                       )
@@ -2233,6 +2544,22 @@ jobs:
           """),
                    ("import com.metrolist.android.ui.screens.ListenLaterScreen\n",
                     "import com.metrolist.android.ui.screens.ListenLaterScreen\nimport com.metrolist.android.ui.screens.CloudSyncScreen\n"))
+              edit("androidApp/src/main/AndroidManifest.xml",
+                   ("""            <intent-filter>
+                          <action android:name="android.intent.action.APPLICATION_PREFERENCES" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                      </intent-filter>
+          """, """            <intent-filter>
+                          <action android:name="android.intent.action.APPLICATION_PREFERENCES" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="spotifypurple" android:host="confirmed" />
+                      </intent-filter>
+          """))
           else:
               for _f in SYNC_FILES:
                   remove(_f)
@@ -2269,7 +2596,7 @@ jobs:
 
           object InstagramStory {
               /** ID d'application Facebook : obligatoire pour que le sticker arrive dans les stories Instagram. */
-              const val FB_APP_ID = ""
+              const val FB_APP_ID = "1527856439264201"
 
               fun share(
                   context: Context,
@@ -2291,6 +2618,56 @@ jobs:
                           result
                               .onSuccess { (uri, hex) -> startShare(app, uri, hex) }
                               .onFailure { Toast.makeText(app, "Impossible de préparer l'image de story.", Toast.LENGTH_SHORT).show() }
+                      }
+                  }
+              }
+
+              private val colorCache = HashMap<String, Int>()
+
+              /** Couleur dominante d'une pochette (utilisée aussi pour le fond du lecteur). */
+              suspend fun dominantFromUrl(url: String): Int? =
+                  withContext(Dispatchers.IO) {
+                      colorCache[url]?.let { return@withContext it }
+                      runCatching { loadBitmap(url)?.let { dominantColor(it) } }.getOrNull()?.also { colorCache[url] = it }
+                  }
+
+              /** Image de story complète (fond + carte) à envoyer vers n'importe quelle appli. */
+              fun shareImage(
+                  context: Context,
+                  title: String,
+                  artist: String,
+                  thumbnailUrl: String?,
+              ) {
+                  val app = context.applicationContext
+                  CoroutineScope(Dispatchers.IO).launch {
+                      val result =
+                          runCatching {
+                              val cover = thumbnailUrl?.let { loadBitmap(it) }
+                              val dominant = cover?.let { dominantColor(it) } ?: 0xFF6B6B6B.toInt()
+                              val card = BitmapFactory.decodeFile(renderSticker(app, cover, title, artist, dominant).path)
+                              val full = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+                              val canvas = Canvas(full)
+                              canvas.drawColor(backgroundColor(dominant))
+                              val cw = 860f
+                              val ch = cw * card.height / card.width
+                              val left = (1080f - cw) / 2f
+                              val top = (1920f - ch) / 2f
+                              canvas.drawBitmap(card, null, RectF(left, top, left + cw, top + ch), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                              val file = File(File(app.cacheDir, "images").apply { mkdirs() }, "story_full.png")
+                              file.outputStream().use { full.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                              FileProvider.getUriForFile(app, app.packageName + ".fileprovider", file)
+                          }
+                      withContext(Dispatchers.Main) {
+                          result
+                              .onSuccess { uri ->
+                                  val send =
+                                      Intent(Intent.ACTION_SEND).apply {
+                                          type = "image/png"
+                                          putExtra(Intent.EXTRA_STREAM, uri)
+                                          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                      }
+                                  app.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                              }.onFailure { Toast.makeText(app, "Impossible de préparer l'image.", Toast.LENGTH_SHORT).show() }
                       }
                   }
               }
@@ -2353,8 +2730,9 @@ jobs:
                   dominant: Int,
               ): File {
                   val w = 810
-                  val h = 1080
+                  val h = 1000
                   val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                  bmp.eraseColor(Color.TRANSPARENT)
                   val c = Canvas(bmp)
                   val card = cardColor(dominant)
                   val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -2383,23 +2761,6 @@ jobs:
                   artistPaint.color = Color.argb(255, 190, 182, 182)
                   artistPaint.textSize = 50f
                   c.drawText(TextUtils.ellipsize(artist, artistPaint, side, TextUtils.TruncateAt.END).toString(), pad, pad + side + 190f, artistPaint)
-                  // petit logo rond (sans texte)
-                  val cx = pad + 30f
-                  val cy = h - 70f
-                  paint.color = Color.WHITE
-                  c.drawCircle(cx, cy, 30f, paint)
-                  paint.color = card
-                  paint.style = Paint.Style.STROKE
-                  paint.strokeCap = Paint.Cap.ROUND
-                  paint.strokeWidth = 5.5f
-                  val arcs = Path()
-                  arcs.moveTo(cx - 19f, cy - 8f)
-                  arcs.quadTo(cx, cy - 14f, cx + 19f, cy - 5f)
-                  arcs.moveTo(cx - 16f, cy + 2f)
-                  arcs.quadTo(cx, cy - 3f, cx + 16f, cy + 5f)
-                  arcs.moveTo(cx - 13f, cy + 11f)
-                  arcs.quadTo(cx, cy + 7f, cx + 13f, cy + 12f)
-                  c.drawPath(arcs, paint)
                   val dir = File(app.cacheDir, "images")
                   dir.mkdirs()
                   val file = File(dir, "story_sticker.png")
@@ -2418,7 +2779,7 @@ jobs:
                           Intent("com.instagram.share.ADD_TO_STORY").apply {
                               setPackage("com.instagram.android")
                               putExtra("source_application", FB_APP_ID)
-                              type = "image/png"
+                              type = "image/*"
                               putExtra("interactive_asset_uri", uri)
                               putExtra("top_background_color", bgHex)
                               putExtra("bottom_background_color", bgHex)
@@ -2452,6 +2813,8 @@ jobs:
           /** Passerelle vers les fonctions propres à Android (story Instagram). */
           object BansiShare {
               var story: ((title: String, artist: String, thumbnailUrl: String?) -> Unit)? = null
+              var image: ((title: String, artist: String, thumbnailUrl: String?) -> Unit)? = null
+              var dominant: (suspend (String) -> Int?)? = null
           }
           """))
               edit(f"{A}/App.kt",
@@ -2460,6 +2823,17 @@ jobs:
                   com.metrolist.shared.ui.BansiShare.story = { title, artist, url ->
                       com.metrolist.android.share.InstagramStory.share(applicationContext, title, artist, url)
                   }
+                  com.metrolist.shared.ui.BansiShare.image = { title, artist, url ->
+                      com.metrolist.android.share.InstagramStory.shareImage(applicationContext, title, artist, url)
+                  }
+                  com.metrolist.shared.ui.BansiShare.dominant = { url ->
+                      com.metrolist.android.share.InstagramStory.dominantFromUrl(url)
+                  }
+                  Thread {
+                      listOf("music.youtube.com", "www.youtube.com", "youtubei.googleapis.com", "i.ytimg.com", "lh3.googleusercontent.com").forEach {
+                          runCatching { java.net.InetAddress.getAllByName(it) }
+                      }
+                  }.start()
           """))
               edit(f"{A}/ui/menu/AlbumMenu.kt",
                    ("""                            onDismiss()
@@ -2468,6 +2842,19 @@ jobs:
                           ),
                   )
               MediaMenuBottomSheet""", """                            onDismiss()
+                                  },
+                              ),
+                              PlayerMenuAction(
+                                  icon = MetrolistIcons.Default.Share,
+                                  title = "Partager l'image (WhatsApp, Snapchat…)",
+                                  onClick = {
+                                      com.metrolist.android.share.InstagramStory.shareImage(
+                                          context,
+                                          album.title,
+                                          album.artists.joinToString(", ") { it.name },
+                                          album.thumbnail,
+                                      )
+                                      onDismiss()
                                   },
                               ),
                               PlayerMenuAction(
@@ -2519,6 +2906,17 @@ jobs:
                                           },
                                       )
                                       DropdownMenuItem(
+                                          text = { Text("Partager l'image (WhatsApp, Snapchat…)") },
+                                          onClick = {
+                                              shareMenu = false
+                                              com.metrolist.shared.ui.BansiShare.image?.invoke(
+                                                  song?.title ?: "",
+                                                  song?.artists?.joinToString(", ") { it.name } ?: "",
+                                                  song?.displayThumbnail,
+                                              )
+                                          },
+                                      )
+                                      DropdownMenuItem(
                                           text = { Text("Partager le lien") },
                                           onClick = {
                                               shareMenu = false
@@ -2536,6 +2934,76 @@ jobs:
                ("if (!startupReady || !contentLaidOut || (homeRequired && !homeLaidOut)) return true",
                 "if (!startupReady || !contentLaidOut) return true"))
 
+
+          # ---------- Import Spotify : bien moins de titres « introuvables » ----------
+          if "match" not in SKIP:
+              edit(f"{K}/playlistimport/PlaylistImportManager.kt",
+                   ("""        internal fun bestTrackMatch(
+                      track: CsvTrack,
+                      candidates: List<SongItem>,
+                  ): SongItem? {
+                      fun normalized(value: String): String""", """        internal fun bestTrackMatch(
+                      track: CsvTrack,
+                      candidates: List<SongItem>,
+                  ): SongItem? {
+                      bestTrackMatchStrict(track, candidates)?.let { return it }
+                      if (!com.metrolist.shared.ui.BANSI_SPOTIFY_UI) return null
+                      fun norm(value: String): String = value.lowercase().filter(Char::isLetterOrDigit)
+
+                      fun core(value: String): String =
+                          norm(
+                              value
+                                  .replace(FEATURE_CREDIT, "")
+                                  .replace(Regex("\\\\s+[-\u2013]\\\\s.*$"), "")
+                                  .replace(Regex("\\\\(.*?\\\\)|\\\\[.*?\\\\]"), ""),
+                          )
+                      val title = core(track.title)
+                      if (title.length < 2) return null
+                      val sourceArtists = track.artist.split(',', '&').map { norm(it) }.filter { it.isNotEmpty() }
+                      return candidates
+                          .filter { song ->
+                              val t = core(song.title)
+                              (t == title || (title.length >= 5 && t.length >= 5 && (t.startsWith(title) || title.startsWith(t)))) &&
+                                  (
+                                      sourceArtists.isEmpty() ||
+                                          song.artists.any { a ->
+                                              val n = norm(a.name)
+                                              n.isNotEmpty() && sourceArtists.any { it == n || it.contains(n) || n.contains(it) }
+                                          }
+                                  ) &&
+                                  (track.durationSeconds == null || song.duration == null || abs(track.durationSeconds - song.duration) <= 20)
+                          }.minByOrNull { song ->
+                              track.durationSeconds?.let { d -> song.duration?.let { abs(d - it) } } ?: Long.MAX_VALUE
+                          }
+                  }
+
+                  internal fun bestTrackMatchStrict(
+                      track: CsvTrack,
+                      candidates: List<SongItem>,
+                  ): SongItem? {
+                      fun normalized(value: String): String"""),
+                   ("""            if (provider != ImportSourceType.SPOTIFY || track.album.isBlank()) return listOf(primary)
+                      val withoutAlbum = listOf(track.title, track.artist).filter(String::isNotBlank).joinToString(" ")
+                      return listOf(primary, withoutAlbum).distinct()""", """            if (provider != ImportSourceType.SPOTIFY) return listOf(primary)
+                      val withoutAlbum = listOf(track.title, track.artist).filter(String::isNotBlank).joinToString(" ")
+                      val cleanTitle =
+                          track.title
+                              .replace(Regex("\\\\s+[-\u2013]\\\\s.*$"), "")
+                              .replace(Regex("\\\\(.*?\\\\)|\\\\[.*?\\\\]"), "")
+                              .trim()
+                      val firstArtist = track.artist.split(',', '&').firstOrNull().orEmpty().trim()
+                      val cleaned = listOf(cleanTitle, firstArtist).filter(String::isNotBlank).joinToString(" ")
+                      return listOf(primary, withoutAlbum, cleaned).filter(String::isNotBlank).distinct()"""))
+          else:
+              pass
+
+          edit("androidApp/src/main/AndroidManifest.xml",
+               ('''            android:name="com.metrolist.android.MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"''', '''            android:name="com.metrolist.android.MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="portrait"
+                      android:launchMode="singleTask"'''))
           print("Toutes les modifications ont été appliquées.")
           PYEOF
 
@@ -2576,8 +3044,8 @@ jobs:
             grep -qE "SpotifyMiniPlayer|ExpressiveMiniPlayer" "$log" && add mini
             grep -qE "SpotifyHome|screens/HomeContent" "$log" && add home
             grep -qE "SpotifySearch|screens/SearchContent" "$log" && add search
-            grep -qE "PlaylistImportManager" "$log" && add split
-            grep -qE "CloudSync|/sync/" "$log" && add sync
+            grep -qE "PlaylistImportManager" "$log" && add split && add match
+            grep -qE "CloudSync|/sync/|AndroidManifest" "$log" && add sync
             grep -qE "InstagramStory|/share/" "$log" && add story
             if [ "$skip" = "$before" ]; then
               echo "Erreur hors des modules désactivables : arrêt." | tee /tmp/logs/resultat.txt
