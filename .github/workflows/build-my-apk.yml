@@ -334,7 +334,7 @@ jobs:
           write("androidApp/src/main/res/drawable/ic_launcher_foreground.xml", r'''<?xml version="1.0" encoding="utf-8"?>
           <inset xmlns:android="http://schemas.android.com/apk/res/android"
               android:drawable="@drawable/bansi_logo"
-              android:inset="23%" />
+              android:inset="25%" />
           ''')
           write("androidApp/src/main/res/drawable/app_icon_original_background.xml", r'''<?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
@@ -2237,6 +2237,305 @@ jobs:
               for _f in SYNC_FILES:
                   remove(_f)
 
+
+          # =====================================================================
+          # Partage en story Instagram (sticker redimensionnable, fond = couleur dominante)
+          # =====================================================================
+          STORY_FILE = f"{A}/share/InstagramStory.kt"
+          if "story" not in SKIP:
+              write(STORY_FILE, r'''package com.metrolist.android.share
+
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.Path
+          import android.graphics.RectF
+          import android.graphics.Typeface
+          import android.net.Uri
+          import android.text.TextPaint
+          import android.text.TextUtils
+          import android.widget.Toast
+          import androidx.core.content.FileProvider
+          import kotlinx.coroutines.CoroutineScope
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.withContext
+          import java.io.File
+          import java.net.URL
+
+          object InstagramStory {
+              /** ID d'application Facebook : obligatoire pour que le sticker arrive dans les stories Instagram. */
+              const val FB_APP_ID = ""
+
+              fun share(
+                  context: Context,
+                  title: String,
+                  artist: String,
+                  thumbnailUrl: String?,
+              ) {
+                  val app = context.applicationContext
+                  CoroutineScope(Dispatchers.IO).launch {
+                      val result =
+                          runCatching {
+                              val cover = thumbnailUrl?.let { loadBitmap(it) }
+                              val dominant = cover?.let { dominantColor(it) } ?: 0xFF6B6B6B.toInt()
+                              val file = renderSticker(app, cover, title, artist, dominant)
+                              val uri = FileProvider.getUriForFile(app, app.packageName + ".fileprovider", file)
+                              uri to backgroundHex(dominant)
+                          }
+                      withContext(Dispatchers.Main) {
+                          result
+                              .onSuccess { (uri, hex) -> startShare(app, uri, hex) }
+                              .onFailure { Toast.makeText(app, "Impossible de préparer l'image de story.", Toast.LENGTH_SHORT).show() }
+                      }
+                  }
+              }
+
+              private fun loadBitmap(url: String): Bitmap? {
+                  val big = url.replace(Regex("=w\\d+-h\\d+"), "=w800-h800")
+                  val conn = URL(big).openConnection()
+                  conn.connectTimeout = 10_000
+                  conn.readTimeout = 15_000
+                  return conn.getInputStream().use { BitmapFactory.decodeStream(it) }
+              }
+
+              private fun dominantColor(bitmap: Bitmap): Int {
+                  val small = Bitmap.createScaledBitmap(bitmap, 32, 32, true)
+                  val weights = HashMap<Int, Float>()
+                  val sums = HashMap<Int, LongArray>()
+                  val hsv = FloatArray(3)
+                  for (y in 0 until 32) {
+                      for (x in 0 until 32) {
+                          val p = small.getPixel(x, y)
+                          Color.colorToHSV(p, hsv)
+                          if (hsv[2] < 0.12f) continue
+                          val key = ((Color.red(p) shr 4) shl 8) or ((Color.green(p) shr 4) shl 4) or (Color.blue(p) shr 4)
+                          weights[key] = (weights[key] ?: 0f) + 1f + 3f * hsv[1]
+                          val s = sums.getOrPut(key) { LongArray(4) }
+                          s[0] += Color.red(p).toLong()
+                          s[1] += Color.green(p).toLong()
+                          s[2] += Color.blue(p).toLong()
+                          s[3] += 1L
+                      }
+                  }
+                  val best = weights.maxByOrNull { it.value }?.key ?: return 0xFF6B6B6B.toInt()
+                  val s = sums.getValue(best)
+                  return Color.rgb((s[0] / s[3]).toInt(), (s[1] / s[3]).toInt(), (s[2] / s[3]).toInt())
+              }
+
+              private fun backgroundColor(dominant: Int): Int {
+                  val hsv = FloatArray(3)
+                  Color.colorToHSV(dominant, hsv)
+                  hsv[1] = hsv[1].coerceIn(0.25f, 0.6f)
+                  hsv[2] = hsv[2].coerceIn(0.55f, 0.75f)
+                  return Color.HSVToColor(hsv)
+              }
+
+              private fun cardColor(dominant: Int): Int {
+                  val hsv = FloatArray(3)
+                  Color.colorToHSV(dominant, hsv)
+                  hsv[1] = (hsv[1] * 0.45f).coerceIn(0.05f, 0.45f)
+                  hsv[2] = 0.2f
+                  return Color.HSVToColor(hsv)
+              }
+
+              private fun backgroundHex(dominant: Int): String = String.format("#%06X", 0xFFFFFF and backgroundColor(dominant))
+
+              private fun renderSticker(
+                  app: Context,
+                  cover: Bitmap?,
+                  title: String,
+                  artist: String,
+                  dominant: Int,
+              ): File {
+                  val w = 810
+                  val h = 1080
+                  val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                  val c = Canvas(bmp)
+                  val card = cardColor(dominant)
+                  val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                  paint.color = card
+                  c.drawRoundRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), 44f, 44f, paint)
+                  val pad = 47f
+                  val side = w - 2 * pad
+                  val dst = RectF(pad, pad, pad + side, pad + side)
+                  c.save()
+                  val clip = Path()
+                  clip.addRoundRect(dst, 12f, 12f, Path.Direction.CW)
+                  c.clipPath(clip)
+                  if (cover != null) {
+                      c.drawBitmap(cover, null, dst, paint)
+                  } else {
+                      paint.color = Color.DKGRAY
+                      c.drawRect(dst, paint)
+                  }
+                  c.restore()
+                  val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+                  titlePaint.color = Color.WHITE
+                  titlePaint.textSize = 58f
+                  titlePaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                  c.drawText(TextUtils.ellipsize(title, titlePaint, side, TextUtils.TruncateAt.END).toString(), pad, pad + side + 110f, titlePaint)
+                  val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+                  artistPaint.color = Color.argb(255, 190, 182, 182)
+                  artistPaint.textSize = 50f
+                  c.drawText(TextUtils.ellipsize(artist, artistPaint, side, TextUtils.TruncateAt.END).toString(), pad, pad + side + 190f, artistPaint)
+                  // petit logo rond (sans texte)
+                  val cx = pad + 30f
+                  val cy = h - 70f
+                  paint.color = Color.WHITE
+                  c.drawCircle(cx, cy, 30f, paint)
+                  paint.color = card
+                  paint.style = Paint.Style.STROKE
+                  paint.strokeCap = Paint.Cap.ROUND
+                  paint.strokeWidth = 5.5f
+                  val arcs = Path()
+                  arcs.moveTo(cx - 19f, cy - 8f)
+                  arcs.quadTo(cx, cy - 14f, cx + 19f, cy - 5f)
+                  arcs.moveTo(cx - 16f, cy + 2f)
+                  arcs.quadTo(cx, cy - 3f, cx + 16f, cy + 5f)
+                  arcs.moveTo(cx - 13f, cy + 11f)
+                  arcs.quadTo(cx, cy + 7f, cx + 13f, cy + 12f)
+                  c.drawPath(arcs, paint)
+                  val dir = File(app.cacheDir, "images")
+                  dir.mkdirs()
+                  val file = File(dir, "story_sticker.png")
+                  file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                  return file
+              }
+
+              private fun startShare(
+                  app: Context,
+                  uri: Uri,
+                  bgHex: String,
+              ) {
+                  app.grantUriPermission("com.instagram.android", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                  if (FB_APP_ID.isNotBlank()) {
+                      val story =
+                          Intent("com.instagram.share.ADD_TO_STORY").apply {
+                              setPackage("com.instagram.android")
+                              putExtra("source_application", FB_APP_ID)
+                              type = "image/png"
+                              putExtra("interactive_asset_uri", uri)
+                              putExtra("top_background_color", bgHex)
+                              putExtra("bottom_background_color", bgHex)
+                              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                          }
+                      try {
+                          app.startActivity(story)
+                          return
+                      } catch (_: Exception) {
+                      }
+                  }
+                  val send =
+                      Intent(Intent.ACTION_SEND).apply {
+                          type = "image/png"
+                          putExtra(Intent.EXTRA_STREAM, uri)
+                          setPackage("com.instagram.android")
+                          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                      }
+                  try {
+                      app.startActivity(send)
+                  } catch (_: Exception) {
+                      Toast.makeText(app, "Instagram n'est pas installé.", Toast.LENGTH_SHORT).show()
+                  }
+              }
+          }
+          ''')
+              # interrupteur de partage dans le module partagé
+              edit(FLAGS,
+                   ("const val BANSI_SPOTIFY_UI: Boolean = true\n", """const val BANSI_SPOTIFY_UI: Boolean = true
+
+          /** Passerelle vers les fonctions propres à Android (story Instagram). */
+          object BansiShare {
+              var story: ((title: String, artist: String, thumbnailUrl: String?) -> Unit)? = null
+          }
+          """))
+              edit(f"{A}/App.kt",
+                   ("        AndroidContextProvider.applicationContext = applicationContext\n",
+                    """        AndroidContextProvider.applicationContext = applicationContext
+                  com.metrolist.shared.ui.BansiShare.story = { title, artist, url ->
+                      com.metrolist.android.share.InstagramStory.share(applicationContext, title, artist, url)
+                  }
+          """))
+              edit(f"{A}/ui/menu/AlbumMenu.kt",
+                   ("""                            onDismiss()
+                                  },
+                              ),
+                          ),
+                  )
+              MediaMenuBottomSheet""", """                            onDismiss()
+                                  },
+                              ),
+                              PlayerMenuAction(
+                                  icon = MetrolistIcons.Default.Share,
+                                  title = "Partager en story Instagram",
+                                  onClick = {
+                                      com.metrolist.android.share.InstagramStory.share(
+                                          context,
+                                          album.title,
+                                          album.artists.joinToString(", ") { it.name },
+                                          album.thumbnail,
+                                      )
+                                      onDismiss()
+                                  },
+                              ),
+                          ),
+                  )
+              MediaMenuBottomSheet"""))
+              if "player" not in SKIP:
+                  edit(PLAYER_FILE,
+                       ("import androidx.compose.material3.Icon\nimport androidx.compose.material3.Text\nimport androidx.compose.runtime.Composable\nimport androidx.compose.runtime.collectAsState\n",
+                        "import androidx.compose.material3.DropdownMenu\nimport androidx.compose.material3.DropdownMenuItem\nimport androidx.compose.material3.Icon\nimport androidx.compose.material3.Text\nimport androidx.compose.runtime.Composable\nimport androidx.compose.runtime.collectAsState\n"),
+                       ("""                    Box(Modifier.size(44.dp).clickable { viewModel.shareSong() }, contentAlignment = Alignment.Center) {
+                                  Icon(
+                                      MetrolistIcons.Default.Share,
+                                      contentDescription = null,
+                                      tint = Color.White,
+                                      modifier = Modifier.size(24.dp),
+                                  )
+                              }
+          """, """                    var shareMenu by remember { mutableStateOf(false) }
+                              Box(Modifier.size(44.dp).clickable { shareMenu = true }, contentAlignment = Alignment.Center) {
+                                  Icon(
+                                      MetrolistIcons.Default.Share,
+                                      contentDescription = null,
+                                      tint = Color.White,
+                                      modifier = Modifier.size(24.dp),
+                                  )
+                                  DropdownMenu(expanded = shareMenu, onDismissRequest = { shareMenu = false }) {
+                                      DropdownMenuItem(
+                                          text = { Text("Partager en story Instagram") },
+                                          onClick = {
+                                              shareMenu = false
+                                              com.metrolist.shared.ui.BansiShare.story?.invoke(
+                                                  song?.title ?: "",
+                                                  song?.artists?.joinToString(", ") { it.name } ?: "",
+                                                  song?.displayThumbnail,
+                                              )
+                                          },
+                                      )
+                                      DropdownMenuItem(
+                                          text = { Text("Partager le lien") },
+                                          onClick = {
+                                              shareMenu = false
+                                              viewModel.shareSong()
+                                          },
+                                      )
+                                  }
+                              }
+          """))
+          else:
+              remove(STORY_FILE)
+
+          # ---------- Démarrage plus rapide : on n'attend plus l'accueil pour retirer l'écran de lancement ----------
+          edit(f"{A}/StartupPresentation.kt",
+               ("if (!startupReady || !contentLaidOut || (homeRequired && !homeLaidOut)) return true",
+                "if (!startupReady || !contentLaidOut) return true"))
+
           print("Toutes les modifications ont été appliquées.")
           PYEOF
 
@@ -2279,6 +2578,7 @@ jobs:
             grep -qE "SpotifySearch|screens/SearchContent" "$log" && add search
             grep -qE "PlaylistImportManager" "$log" && add split
             grep -qE "CloudSync|/sync/" "$log" && add sync
+            grep -qE "InstagramStory|/share/" "$log" && add story
             if [ "$skip" = "$before" ]; then
               echo "Erreur hors des modules désactivables : arrêt." | tee /tmp/logs/resultat.txt
               exit 1
