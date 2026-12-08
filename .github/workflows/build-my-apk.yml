@@ -1928,6 +1928,10 @@ jobs:
                           if (r.code !in 200..299) {
                               error(o.optString("msg", o.optString("error_description", o.optString("message", "Erreur " + r.code))))
                           }
+                          if (path.contains("signup")) {
+                              val identities = o.optJSONArray("identities") ?: o.optJSONObject("user")?.optJSONArray("identities")
+                              if (identities != null && identities.length() == 0) error("Un compte existe déjà avec cet e-mail : connecte-toi.")
+                          }
                           if (o.optString("access_token").isBlank()) {
                               error("Compte créé. Si Supabase demande une confirmation par e-mail, confirme puis connecte-toi.")
                           }
@@ -2013,21 +2017,15 @@ jobs:
                           val name = wantedUsername.trim().lowercase().removePrefix("@")
                           if (!Regex("^[a-z0-9_]{3,20}$").matches(name)) error("Nom d'utilisateur : 3 à 20 caractères, minuscules, chiffres ou _ (sans espace).")
                           val display = displayName.trim().take(40)
-                          val body =
-                              JSONObject()
-                                  .put("user_id", s.userId)
-                                  .put("username", name)
-                                  .put("display_name", if (display.isBlank()) JSONObject.NULL else display)
                           val r =
                               call(
                                   "POST",
-                                  "/rest/v1/profiles",
+                                  "/rest/v1/rpc/set_profile",
                                   validToken(context),
-                                  json = body.toString(),
-                                  extra = mapOf("Prefer" to "resolution=merge-duplicates,return=minimal"),
+                                  json = JSONObject().put("p_username", name).put("p_display", display).toString(),
                               )
-                          if (r.code == 409) error("Ce nom d'utilisateur est déjà pris.")
-                          if (r.code !in 200..299) error("Impossible d'enregistrer (" + r.code + ").")
+                          if (r.code == 409 || r.body.contains("username_taken")) error("Ce nom d'utilisateur est déjà pris.")
+                          if (r.code !in 200..299) error("Impossible d'enregistrer (" + r.code + ") " + r.body.take(160))
                       }
                   }
 
@@ -2338,7 +2336,11 @@ jobs:
 
           @OptIn(ExperimentalMaterial3Api::class)
           @Composable
-          fun CloudSyncScreen(onBackClick: () -> Unit) {
+          fun CloudSyncScreen(
+              onBackClick: () -> Unit,
+              onOpenSettings: () -> Unit = {},
+              onOpenGoogle: () -> Unit = {},
+          ) {
               val context = LocalContext.current
               val scope = rememberCoroutineScope()
               var session by remember { mutableStateOf(CloudSync.session(context)) }
@@ -2527,7 +2529,7 @@ jobs:
                           )
                           OutlinedTextField(
                               value = usernameInput,
-                              onValueChange = { usernameInput = it },
+                              onValueChange = { v -> usernameInput = v.lowercase().filter { c -> c in 'a'..'z' || c in '0'..'9' || c == '_' }.take(20) },
                               label = { Text("Nom d'utilisateur (@, unique, sans espace ni majuscule)") },
                               singleLine = true,
                               modifier = Modifier.fillMaxWidth(),
@@ -2553,7 +2555,7 @@ jobs:
                           } else {
                               OutlinedTextField(
                                   value = friendInput,
-                                  onValueChange = { friendInput = it },
+                                  onValueChange = { v -> friendInput = v.lowercase().removePrefix("@").filter { c -> c in 'a'..'z' || c in '0'..'9' || c == '_' }.take(20) },
                                   label = { Text("Ajouter un ami (son nom d'utilisateur)") },
                                   singleLine = true,
                                   modifier = Modifier.fillMaxWidth(),
@@ -2681,6 +2683,9 @@ jobs:
                               modifier = Modifier.fillMaxWidth(),
                           ) { Text("Supprimer mon compte", color = MaterialTheme.colorScheme.error) }
                       }
+                      Text("Application", style = MaterialTheme.typography.titleLarge)
+                      OutlinedButton(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) { Text("Paramètres de l'appli") }
+                      OutlinedButton(onClick = onOpenGoogle, modifier = Modifier.fillMaxWidth()) { Text("Compte Google / YouTube (facultatif)") }
                       if (busy) Text("En cours…", style = MaterialTheme.typography.bodyMedium)
                       if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodyMedium)
                   }
@@ -2729,13 +2734,18 @@ jobs:
                               } else {"""),
                    ("        entry<Screen.AutoPlaylist>(metadata = navTabMetadata) { autoPlaylist ->\n",
                     """        entry<Screen.CloudSync>(metadata = navTabMetadata) {
-                      CloudSyncScreen(onBackClick = { navigator.goBack() })
+                      CloudSyncScreen(
+                          onBackClick = { navigator.goBack() },
+                          onOpenSettings = { navigator.navigate(Screen.Settings) },
+                          onOpenGoogle = { navigator.navigate(Screen.Login) },
+                      )
                   }
 
                   entry<Screen.AutoPlaylist>(metadata = navTabMetadata) { autoPlaylist ->
           """),
                    ("import com.metrolist.android.ui.screens.ListenLaterScreen\n",
-                    "import com.metrolist.android.ui.screens.ListenLaterScreen\nimport com.metrolist.android.ui.screens.CloudSyncScreen\n"))
+                    "import com.metrolist.android.ui.screens.ListenLaterScreen\nimport com.metrolist.android.ui.screens.CloudSyncScreen\n"),
+                   ("                        onClick = { showAccountMenu = true },\n", "                        onClick = { navigator.navigate(Screen.CloudSync) },\n"))
               edit("androidApp/src/main/AndroidManifest.xml",
                    ("""            <intent-filter>
                           <action android:name="android.intent.action.APPLICATION_PREFERENCES" />
@@ -3666,10 +3676,94 @@ jobs:
           import re
           _p = "shared/src/commonMain/composeResources/values-fr/strings.xml"
           _t = pathlib.Path(_p).read_text(encoding="utf-8") if _p in _modified else base_text(_p)
-          for _name, _val in (("liked_songs", "Playlist"), ("liked", "Titres lik\u00e9s"), ("library_favorite_songs", "Titres lik\u00e9s"),
-                              ("liked_songs_title", "Titres lik\u00e9s"), ("import_destination_favorites", "Titres lik\u00e9s")):
+          for _name, _val in (("liked_songs", "Titres lik\u00e9s"), ("liked", "Titres lik\u00e9s"), ("library_favorite_songs", "Titres lik\u00e9s"),
+                              ("liked_songs_title", "Titres lik\u00e9s"), ("import_destination_favorites", "Titres lik\u00e9s"),
+                              ("auto_playlist_liked_title", "Titres lik\u00e9s"), ("auto_playlist_liked_subtitle", "Playlist"),
+                              ("liked_songs_subtitle", "Playlist")):
               _t = re.sub(r'(<string name="%s"[^>]*>)[^<]*(</string>)' % _name, lambda m, v=_val: m.group(1) + v + m.group(2), _t)
           write(_p, _t)
+
+          # ---------- Import : recherche encore plus tolérante (paliers successifs) ----------
+          if "match" not in SKIP:
+              _pm = f"{K}/playlistimport/PlaylistImportManager.kt"
+              _t = pathlib.Path(_pm).read_text(encoding="utf-8") if _pm in _modified else base_text(_pm)
+              _a = _t.index("            if (!com.metrolist.shared.ui.BANSI_SPOTIFY_UI) return null\n")
+              _a += len("            if (!com.metrolist.shared.ui.BANSI_SPOTIFY_UI) return null\n")
+              _b = _t.index("        internal fun preferExplicitVersion(")
+              _new = '''            fun norm(value: String): String = value.lowercase().filter(Char::isLetterOrDigit)
+
+                      fun core(value: String): String =
+                          norm(
+                              value
+                                  .replace(FEATURE_CREDIT, "")
+                                  .replace(Regex("\\\\s+[-\\u2013]\\\\s.*$"), "")
+                                  .replace(Regex("\\\\(.*?\\\\)|\\\\[.*?\\\\]"), ""),
+                          )
+                      val variantWords = Regex("(?i)\\\\b(live|remix|acoustic|karaoke|instrumental|sped up|slowed|reverb|demo|session|cover)\\\\b")
+                      val title = core(track.title)
+                      if (title.length < 2) return null
+                      val sourceArtists = track.artist.split(',', '&').map { norm(it) }.filter { it.isNotEmpty() }
+
+                      fun artistOk(song: SongItem): Boolean =
+                          sourceArtists.isEmpty() ||
+                              song.artists.any { a ->
+                                  val n = norm(a.name)
+                                  n.isNotEmpty() && sourceArtists.any { it == n || it.contains(n) || n.contains(it) }
+                              }
+
+                      fun titleOk(song: SongItem): Boolean {
+                          val t = core(song.title)
+                          return t == title || (title.length >= 5 && t.length >= 5 && (t.startsWith(title) || title.startsWith(t)))
+                      }
+
+                      fun diff(song: SongItem): Long = track.durationSeconds?.let { d -> song.duration?.let { abs(d - it).toLong() } } ?: 0L
+                      val pool =
+                          candidates.filter { song ->
+                              !(variantWords.containsMatchIn(song.title) && !variantWords.containsMatchIn(track.title))
+                          }
+                      val order = compareBy<SongItem>({ if (it.isExplicit) 0 else 1 }, { diff(it) })
+                      pool
+                          .filter { titleOk(it) && artistOk(it) && (track.durationSeconds == null || it.duration == null || diff(it) <= 20) }
+                          .sortedWith(order)
+                          .firstOrNull()
+                          ?.let { return it }
+                      pool
+                          .filter { titleOk(it) && artistOk(it) && (track.durationSeconds == null || it.duration == null || diff(it) <= 60) }
+                          .sortedWith(order)
+                          .firstOrNull()
+                          ?.let { return it }
+                      if (title.length >= 6 && track.durationSeconds != null) {
+                          pool
+                              .filter { core(it.title) == title && it.duration != null && diff(it) <= 3 }
+                              .sortedWith(order)
+                              .firstOrNull()
+                              ?.let { return it }
+                      }
+                      return null
+                  }
+
+          '''
+              _t = _t[:_a] + _new + _t[_b:]
+              _old = "            return listOf(primary, withoutAlbum, cleaned).filter(String::isNotBlank).distinct()"
+              assert _old in _t
+              _t = _t.replace(_old, "            return listOf(primary, withoutAlbum, cleaned, cleanTitle).filter(String::isNotBlank).distinct()")
+              write(_pm, _t)
+
+
+          # ---------- Titres likés : stockés dans l'appli (aucune limite YouTube) ----------
+          LIKES_FILE = f"{K}/playlistimport/PlaylistImportManager.kt"
+          if "likes" not in SKIP:
+              edit(LIKES_FILE,
+                   ("repository.likeVideos(remoteSongs.map(SongItem::id)) { id ->",
+                    "repository.likeVideos(if (com.metrolist.shared.ui.BANSI_SPOTIFY_UI) emptyList() else remoteSongs.map(SongItem::id)) { id ->"),
+                   ("if (!voteResult.authenticated) remoteSongs.forEach { persistLikedSong(it) }",
+                    "if (com.metrolist.shared.ui.BANSI_SPOTIFY_UI || !voteResult.authenticated) remoteSongs.forEach { persistLikedSong(it) }"),
+                   ("val failedSongCount = if (voteResult.authenticated) remoteSongs.size - voteResult.succeededIds.size else 0",
+                    "val failedSongCount = if (voteResult.authenticated && !com.metrolist.shared.ui.BANSI_SPOTIFY_UI) remoteSongs.size - voteResult.succeededIds.size else 0"))
+              edit(f"{K}/state/SongLikeState.kt",
+                   ("            replaceLikesFromRemote(songs, localSnapshot)\n            true",
+                    "            if (!com.metrolist.shared.ui.BANSI_SPOTIFY_UI) replaceLikesFromRemote(songs, localSnapshot)\n            true"))
+
           print("Toutes les modifications ont été appliquées.")
           PYEOF
 
@@ -3702,19 +3796,22 @@ jobs:
             ./gradlew :androidApp:assembleDebug --no-daemon --max-workers=4 \
               "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8" 2>&1 | tee "$log"
             if [ "${PIPESTATUS[0]}" -eq 0 ]; then
-              echo "OK - modules désactivés : ${skip:-aucun}" > /tmp/logs/resultat.txt
+              { echo "OK - modules désactivés : ${skip:-aucun}"; echo; echo "Erreurs vues avant la réussite :"; cat /tmp/logs/erreurs_*.txt 2>/dev/null | head -60; } > /tmp/logs/resultat.txt
               exit 0
             fi
+            errs="/tmp/logs/erreurs_$n.txt"
+            grep -E "^e: " "$log" > "$errs"
             before="$skip"
-            grep -qE "SpotifyPlayerScreen|ui/player/PlayerScreen" "$log" && add player
-            grep -qE "SpotifyMiniPlayer|ExpressiveMiniPlayer" "$log" && add mini
-            grep -qE "SpotifyHome|screens/HomeContent" "$log" && add home
-            grep -qE "SpotifySearch|screens/SearchContent" "$log" && add search
-            grep -qE "PlaylistImportManager" "$log" && add split && add match
-            grep -qE "CloudSync|/sync/|AndroidManifest" "$log" && add sync
-            grep -qE "InstagramStory|/share/|BansiLikeSheet|BansiShare" "$log" && add story
+            grep -qE "SpotifyPlayerScreen|/ui/player/PlayerScreen" "$errs" && add player
+            grep -qE "SpotifyMiniPlayer|ExpressiveMiniPlayer|components/MiniPlayer" "$errs" && add mini
+            grep -qE "SpotifyHome|screens/HomeContent" "$errs" && add home
+            grep -qE "SpotifySearch|screens/SearchContent" "$errs" && add search
+            if grep -qE "PlaylistImportManager" "$errs"; then add split; add match; add likes; fi
+            grep -qE "SongLikeState" "$errs" && add likes
+            grep -qE "CloudSync|/sync/|AndroidManifest" "$errs" && add sync
+            grep -qE "InstagramStory|/share/|BansiLikeSheet|BansiShare" "$errs" && add story
             if [ "$skip" = "$before" ]; then
-              echo "Erreur hors des modules désactivables : arrêt." | tee /tmp/logs/resultat.txt
+              { echo "Erreur hors des modules désactivables : arrêt."; head -40 "$errs"; } | tee /tmp/logs/resultat.txt
               exit 1
             fi
           done
