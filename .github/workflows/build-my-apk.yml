@@ -707,6 +707,28 @@ jobs:
 
           /** Interrupteur général de l'interface façon Spotify. */
           const val BANSI_SPOTIFY_UI: Boolean = true
+
+          /** Rapport des titres non trouvés lors d'un import. */
+          object BansiImportReport {
+              var sink: ((List<String>, Int) -> Unit)? = null
+
+              fun record(
+                  missing: List<String>,
+                  total: Int,
+              ) {
+                  sink?.invoke(missing, total)
+              }
+          }
+
+          /** Passerelle vers les fonctions propres à Android (story Instagram). */
+          object BansiShare {
+              var story: ((title: String, artist: String, thumbnailUrl: String?) -> Unit)? = null
+              var image: ((title: String, artist: String, thumbnailUrl: String?) -> Unit)? = null
+              var dominant: (suspend (String) -> Int?)? = null
+              var links: (suspend (String) -> Map<String, String>)? = null
+              var copy: ((String) -> Unit)? = null
+              var likeSheet: (@androidx.compose.runtime.Composable (songId: String, liked: Boolean, onToggleLike: () -> Unit, onDismiss: () -> Unit) -> Unit)? = null
+          }
           """)
 
           # ---------- Mini-lecteur Spotify ----------
@@ -3081,31 +3103,6 @@ jobs:
           }
           ''')
               # interrupteur de partage dans le module partagé
-              edit(FLAGS,
-                   ("const val BANSI_SPOTIFY_UI: Boolean = true\n", """const val BANSI_SPOTIFY_UI: Boolean = true
-
-          /** Rapport des titres non trouvés lors d'un import. */
-          object BansiImportReport {
-              var sink: ((List<String>, Int) -> Unit)? = null
-
-              fun record(
-                  missing: List<String>,
-                  total: Int,
-              ) {
-                  sink?.invoke(missing, total)
-              }
-          }
-
-          /** Passerelle vers les fonctions propres à Android (story Instagram). */
-          object BansiShare {
-              var story: ((title: String, artist: String, thumbnailUrl: String?) -> Unit)? = null
-              var image: ((title: String, artist: String, thumbnailUrl: String?) -> Unit)? = null
-              var dominant: (suspend (String) -> Int?)? = null
-              var links: (suspend (String) -> Map<String, String>)? = null
-              var copy: ((String) -> Unit)? = null
-              var likeSheet: (@androidx.compose.runtime.Composable (songId: String, liked: Boolean, onToggleLike: () -> Unit, onDismiss: () -> Unit) -> Unit)? = null
-          }
-          """))
               edit(f"{A}/App.kt",
                    ("        AndroidContextProvider.applicationContext = applicationContext\n",
                     """        AndroidContextProvider.applicationContext = applicationContext
@@ -3130,7 +3127,7 @@ jobs:
                   com.metrolist.shared.ui.BansiImportReport.sink = { missing, total ->
                       runCatching {
                           val file = java.io.File(applicationContext.filesDir, "last_import_missing.txt")
-                          file.appendText("# " + java.util.Date() + " : " + missing.size + " introuvables sur " + total + "\n" + missing.joinToString("\n") + "\n")
+                          file.appendText("# " + java.util.Date() + " : " + missing.size + " introuvables sur " + total + "\\n" + missing.joinToString("\\n") + "\\n")
                       }
                   }
                   Thread {
@@ -3368,6 +3365,7 @@ jobs:
           import coil3.compose.AsyncImage
           import com.metrolist.shared.db.MusicDatabase
           import com.metrolist.shared.db.entities.PlaylistEntity
+          import com.metrolist.shared.db.entities.toSongItem
           import com.metrolist.shared.playlist.addSongsToLocalPlaylist
           import com.metrolist.shared.playlist.createStoredLocalPlaylist
           import com.metrolist.shared.playlist.removeSongFromLocalPlaylist
