@@ -3762,6 +3762,138 @@ jobs:
                    ("            replaceLikesFromRemote(songs, localSnapshot)\n            true",
                     "            if (!com.metrolist.shared.ui.BANSI_SPOTIFY_UI) replaceLikesFromRemote(songs, localSnapshot)\n            true"))
 
+
+          # ---------- Import : correspondance par score + recherches de secours (vidéos, album) ----------
+          if "match" not in SKIP:
+              _pm = f"{K}/playlistimport/PlaylistImportManager.kt"
+              _t = pathlib.Path(_pm).read_text(encoding="utf-8") if _pm in _modified else base_text(_pm)
+              _mark = "            if (!com.metrolist.shared.ui.BANSI_SPOTIFY_UI) return null\n"
+              _a = _t.index(_mark) + len(_mark)
+              _b = _t.index("        internal fun preferExplicitVersion(")
+              _t = _t[:_a] + r'''            val variantWords = Regex("(?i)\\b(live|remix|acoustic|karaoke|instrumental|sped up|slowed|reverb|demo|session|cover)\\b")
+
+                      fun tokens(value: String): List<String> {
+                          val out = ArrayList<String>()
+                          val buffer = StringBuilder()
+                          for (c in value.lowercase()) {
+                              if (c.isLetterOrDigit()) {
+                                  buffer.append(c)
+                              } else if (buffer.isNotEmpty()) {
+                                  out.add(buffer.toString())
+                                  buffer.clear()
+                              }
+                          }
+                          if (buffer.isNotEmpty()) out.add(buffer.toString())
+                          return out
+                      }
+
+                      fun overlap(
+                          a: List<String>,
+                          b: List<String>,
+                      ): Double {
+                          if (a.isEmpty() || b.isEmpty()) return 0.0
+                          val setA = a.toSet()
+                          val setB = b.toSet()
+                          return setA.count { it in setB }.toDouble() / maxOf(setA.size, setB.size)
+                      }
+
+                      fun titleVariants(raw: String): List<List<String>> {
+                          val noFeat = raw.replace(FEATURE_CREDIT, "").replace(Regex("\\(.*?\\)|\\[.*?\\]"), " ")
+                          val noSuffix = noFeat.replace(Regex("\\s+[-\u2013]\\s.*$"), "")
+                          return listOf(tokens(raw), tokens(noFeat), tokens(noSuffix)).filter { it.isNotEmpty() }.distinct()
+                      }
+                      val sourceTitles = titleVariants(track.title)
+                      if (sourceTitles.isEmpty()) return null
+                      val sourceArtists = track.artist.split(',', '&').map { tokens(it) }.filter { it.isNotEmpty() }
+
+                      fun titleScore(song: SongItem): Double {
+                          var best = 0.0
+                          val candidateTitles = titleVariants(song.title)
+                          for (a in sourceTitles) for (b in candidateTitles) best = maxOf(best, overlap(a, b))
+                          return best
+                      }
+
+                      fun artistScore(song: SongItem): Double {
+                          if (sourceArtists.isEmpty()) return 0.5
+                          var best = 0.0
+                          val songTitleTokens = tokens(song.title).toSet()
+                          for (a in sourceArtists) {
+                              for (b in song.artists) best = maxOf(best, overlap(a, tokens(b.name)))
+                              if (a.all { it in songTitleTokens }) best = maxOf(best, 0.6)
+                          }
+                          return best
+                      }
+
+                      fun diff(song: SongItem): Long = track.durationSeconds?.let { d -> song.duration?.let { abs(d - it).toLong() } } ?: -1L
+                      var bestSong: SongItem? = null
+                      var bestTotal = 0.0
+                      for (song in candidates) {
+                          if (variantWords.containsMatchIn(song.title) && !variantWords.containsMatchIn(track.title)) continue
+                          val titlePart = titleScore(song)
+                          if (titlePart < 0.8) continue
+                          val artistPart = artistScore(song)
+                          val d = diff(song)
+                          if (d > 60L) continue
+                          if (artistPart < 0.5 && !(d in 0L..5L)) continue
+                          val durationPart =
+                              when {
+                                  d < 0L -> 0.4
+                                  d <= 3L -> 1.0
+                                  d <= 8L -> 0.7
+                                  d <= 20L -> 0.4
+                                  d <= 45L -> 0.1
+                                  else -> 0.0
+                              }
+                          val total = 0.6 * titlePart + 0.25 * artistPart + 0.15 * durationPart + (if (song.isExplicit) 0.02 else 0.0)
+                          if (total > bestTotal) {
+                              bestTotal = total
+                              bestSong = song
+                          }
+                      }
+                      return bestSong
+                  }
+
+          ''' + _t[_b:]
+              _old = """                        if (match != null) return@resolveSongByVideoIdOrFallback match
+                              }
+                              null
+                          }"""
+              assert _t.count(_old) == 1
+              _t = _t.replace(_old, """                        if (match != null) return@resolveSongByVideoIdOrFallback match
+                              }
+                              if (com.metrolist.shared.ui.BANSI_SPOTIFY_UI) {
+                                  for (searchQuery in searchQueries.take(2)) {
+                                      val match =
+                                          bestTrackMatch(
+                                              track,
+                                              repository
+                                                  .searchFiltered(searchQuery, SearchFilter.VIDEO, allowOfflineFallback = false)
+                                                  .items
+                                                  .filterIsInstance<SongItem>(),
+                                          )
+                                      if (match != null) return@resolveSongByVideoIdOrFallback match
+                                  }
+                                  if (track.album.isNotBlank()) {
+                                      val albumQuery =
+                                          listOf(track.artist.split(',', '&').firstOrNull().orEmpty().trim(), track.album)
+                                              .filter { it.isNotBlank() }
+                                              .joinToString(" ")
+                                      val albums =
+                                          repository
+                                              .searchFiltered(albumQuery, SearchFilter.ALBUM, allowOfflineFallback = false)
+                                              .items
+                                              .filterIsInstance<com.metrolist.shared.model.AlbumItem>()
+                                      for (album in albums.take(3)) {
+                                          val page = repository.getAlbum(album.id, loadAllPages = true) ?: continue
+                                          val match = bestTrackMatch(track, page.songs)
+                                          if (match != null) return@resolveSongByVideoIdOrFallback match
+                                      }
+                                  }
+                              }
+                              null
+                          }""")
+              write(_pm, _t)
+
           print("Toutes les modifications ont été appliquées.")
           PYEOF
 
