@@ -3127,6 +3127,7 @@ jobs:
                   com.metrolist.shared.ui.BansiImportReport.sink = { missing, total ->
                       runCatching {
                           val file = java.io.File(applicationContext.filesDir, "last_import_missing.txt")
+                          if (file.exists() && System.currentTimeMillis() - file.lastModified() > 600_000L) file.delete()
                           file.appendText("# " + java.util.Date() + " : " + missing.size + " introuvables sur " + total + "\\n" + missing.joinToString("\\n") + "\\n")
                       }
                   }
@@ -3893,6 +3894,143 @@ jobs:
                               null
                           }""")
               write(_pm, _t)
+
+
+          # ---------- Import : précision d'abord (jamais d'artiste ignoré), album/édition, 2 passes de rattrapage ----------
+          if "match" not in SKIP:
+              _pm = f"{K}/playlistimport/PlaylistImportManager.kt"
+              _t = pathlib.Path(_pm).read_text(encoding="utf-8") if _pm in _modified else base_text(_pm)
+              _start = "            bestTrackMatchStrict(track, candidates)?.let { return preferExplicitVersion(it, candidates) }\n"
+              _a = _t.index(_start)
+              _b = _t.index("        internal fun preferExplicitVersion(")
+              _t = _t[:_a] + r'''            if (!com.metrolist.shared.ui.BANSI_SPOTIFY_UI) return bestTrackMatchStrict(track, candidates)
+                      val variantWords = Regex("(?i)\\b(live|remix|acoustic|karaoke|instrumental|sped up|slowed|reverb|demo|session|cover|tribute)\\b")
+                      val editionWords = Regex("(?i)\\b(collector|collectors|deluxe|expanded|anniversary|remaster|remastered|bonus|edition|reissue|platinum)\\b")
+
+                      fun tokens(value: String): List<String> {
+                          val out = ArrayList<String>()
+                          val buffer = StringBuilder()
+                          for (c in value.lowercase()) {
+                              if (c.isLetterOrDigit()) {
+                                  buffer.append(c)
+                              } else if (buffer.isNotEmpty()) {
+                                  out.add(buffer.toString())
+                                  buffer.clear()
+                              }
+                          }
+                          if (buffer.isNotEmpty()) out.add(buffer.toString())
+                          return out
+                      }
+
+                      fun overlap(
+                          a: List<String>,
+                          b: List<String>,
+                      ): Double {
+                          if (a.isEmpty() || b.isEmpty()) return 0.0
+                          val setA = a.toSet()
+                          val setB = b.toSet()
+                          return setA.count { it in setB }.toDouble() / maxOf(setA.size, setB.size)
+                      }
+
+                      fun titleVariants(raw: String): List<List<String>> {
+                          val noFeat = raw.replace(FEATURE_CREDIT, "").replace(Regex("\\(.*?\\)|\\[.*?\\]"), " ")
+                          val noSuffix = noFeat.replace(Regex("\\s+[-\u2013]\\s.*$"), "")
+                          return listOf(tokens(raw), tokens(noFeat), tokens(noSuffix)).filter { it.isNotEmpty() }.distinct()
+                      }
+                      val sourceTitles = titleVariants(track.title)
+                      if (sourceTitles.isEmpty()) return null
+                      val sourceArtists = track.artist.split(',', '&').map { tokens(it) }.filter { it.isNotEmpty() }
+                      val sourceNonLatin = track.artist.any { it.isLetter() && it.code > 0x024F }
+                      val sourceAlbum = tokens(track.album)
+
+                      fun titleScore(song: SongItem): Double {
+                          var best = 0.0
+                          val candidateTitles = titleVariants(song.title)
+                          for (a in sourceTitles) for (b in candidateTitles) best = maxOf(best, overlap(a, b))
+                          return best
+                      }
+
+                      fun artistScore(song: SongItem): Double {
+                          if (sourceArtists.isEmpty()) return 0.0
+                          var best = 0.0
+                          for (a in sourceArtists) for (b in song.artists) best = maxOf(best, overlap(a, tokens(b.name)))
+                          return best
+                      }
+
+                      fun albumScore(song: SongItem): Double {
+                          val name = song.album?.name ?: return 0.0
+                          if (sourceAlbum.isEmpty()) return 0.0
+                          val other = tokens(name)
+                          return if (sourceAlbum.toSet() == other.toSet()) 1.0 else overlap(sourceAlbum, other) * 0.6
+                      }
+
+                      fun diff(song: SongItem): Long = track.durationSeconds?.let { d -> song.duration?.let { abs(d - it).toLong() } } ?: -1L
+                      var bestSong: SongItem? = null
+                      var bestScore = -1.0e9
+                      for (song in candidates) {
+                          if (variantWords.containsMatchIn(song.title) && !variantWords.containsMatchIn(track.title)) continue
+                          val t = titleScore(song)
+                          val a = artistScore(song)
+                          val d = diff(song)
+                          val tier =
+                              when {
+                                  t >= 0.95 && a >= 0.5 && (d < 0L || d <= 6L) -> 1
+                                  t >= 0.8 && a >= 0.5 && (d < 0L || d <= 20L) -> 2
+                                  sourceNonLatin && t >= 0.95 && d in 0L..3L -> 3
+                                  else -> 0
+                              }
+                          if (tier == 0) continue
+                          val albumName = song.album?.name.orEmpty()
+                          val editionPenalty =
+                              if ((editionWords.containsMatchIn(albumName) || editionWords.containsMatchIn(song.title)) &&
+                                  !editionWords.containsMatchIn(track.album) &&
+                                  !editionWords.containsMatchIn(track.title)
+                              ) {
+                                  3.0
+                              } else {
+                                  0.0
+                              }
+                          val score =
+                              (4 - tier) * 10.0 + albumScore(song) * 6.0 + (if (song.isExplicit) 1.0 else 0.0) - editionPenalty + t -
+                                  (if (d > 0L) d * 0.05 else 0.0)
+                          if (score > bestScore) {
+                              bestScore = score
+                              bestSong = song
+                          }
+                      }
+                      return bestSong
+                  }
+
+          ''' + _t[_b:]
+              _anchor = """            }.awaitAll()
+                      if (com.metrolist.shared.ui.BANSI_SPOTIFY_UI) {
+                          val missing ="""
+              assert _t.count(_anchor) == 1
+              _t = _t.replace(_anchor, """            }.awaitAll()
+                      if (com.metrolist.shared.ui.BANSI_SPOTIFY_UI) {
+                          repeat(2) {
+                              for (index in importTracks.indices) {
+                                  if (results[index] != null) continue
+                                  kotlinx.coroutines.delay(250L)
+                                  val retryTrack = importTracks[index]
+                                  val retrySong = runCatching { resolveTrack(retryTrack, provider) }.getOrNull() ?: continue
+                                  results[index] = retryTrack to retrySong
+                              }
+                          }
+                      }
+                      if (com.metrolist.shared.ui.BANSI_SPOTIFY_UI) {
+                          val missing =""")
+              write(_pm, _t)
+
+          # les titres likés n'ouvrent plus une playlist en plus
+          if "split" not in SKIP:
+              _pm2 = f"{K}/playlistimport/PlaylistImportManager.kt"
+              _t2 = pathlib.Path(_pm2).read_text(encoding="utf-8") if _pm2 in _modified else base_text(_pm2)
+              _x = _t2.find("        if (com.metrolist.shared.ui.BANSI_SPOTIFY_UI && destination == Destination.Favorites && songs.size > 4900) {")
+              if _x != -1:
+                  _y = _t2.index("        val importSongs = if (destination == Destination.Favorites)", _x)
+                  _t2 = _t2[:_x] + _t2[_y:]
+                  write(_pm2, _t2)
 
           print("Toutes les modifications ont été appliquées.")
           PYEOF
