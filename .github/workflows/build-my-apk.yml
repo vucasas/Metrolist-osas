@@ -2403,14 +2403,16 @@ jobs:
                               "Dernière sauvegarde dans le cloud : " + DateFormat.getDateTimeInstance().format(Date(ms))
                           }
                       val profile = CloudSync.myProfile(context)
-                      username = profile?.username
-                      displayName = profile?.displayName
+                      if (profile != null) {
+                          username = profile.username
+                          displayName = profile.displayName
+                      }
                       if (!profileLoaded && profile != null) {
                           usernameInput = profile.username ?: ""
                           displayNameInput = profile.displayName ?: com.metrolist.shared.settings.Settings.shared.accountName.orEmpty()
                           profileLoaded = true
                       }
-                      friends = CloudSync.friends(context).getOrDefault(emptyList())
+                      CloudSync.friends(context).onSuccess { friends = it }
                   }
               }
 
@@ -4008,14 +4010,17 @@ jobs:
               assert _t.count(_anchor) == 1
               _t = _t.replace(_anchor, """            }.awaitAll()
                       if (com.metrolist.shared.ui.BANSI_SPOTIFY_UI) {
-                          repeat(2) {
-                              for (index in importTracks.indices) {
-                                  if (results[index] != null) continue
-                                  kotlinx.coroutines.delay(250L)
-                                  val retryTrack = importTracks[index]
-                                  val retrySong = runCatching { resolveTrack(retryTrack, provider) }.getOrNull() ?: continue
-                                  results[index] = retryTrack to retrySong
-                              }
+                          val retryDeadline = System.currentTimeMillis() + 180_000L
+                          for (index in importTracks.indices) {
+                              if (results[index] != null) continue
+                              if (System.currentTimeMillis() > retryDeadline) break
+                              val retryTrack = importTracks[index]
+                              onProgress(importTracks.size, importTracks.size, retryTrack)
+                              val retrySong =
+                                  kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+                                      runCatching { resolveTrack(retryTrack, provider) }.getOrNull()
+                                  }
+                              if (retrySong != null) results[index] = retryTrack to retrySong
                           }
                       }
                       if (com.metrolist.shared.ui.BANSI_SPOTIFY_UI) {
@@ -4031,6 +4036,74 @@ jobs:
                   _y = _t2.index("        val importSongs = if (destination == Destination.Favorites)", _x)
                   _t2 = _t2[:_x] + _t2[_y:]
                   write(_pm2, _t2)
+
+
+          # ---------- Boutons « Vider la playlist » / « Vider les titres likés » ----------
+          if "clear" not in SKIP:
+              edit(f"{K}/db/daos/SongDao.kt",
+                   ('''    @Transaction
+              @Query("SELECT * FROM song WHERE liked ORDER BY likedDate")
+              fun likedSongsByCreateDateAsc(): Flow<List<Song>>
+          ''', '''    @Query("UPDATE song SET liked = 0, likedDate = NULL WHERE liked")
+              suspend fun unlikeAllSongs()
+
+              @Transaction
+              @Query("SELECT * FROM song WHERE liked ORDER BY likedDate")
+              fun likedSongsByCreateDateAsc(): Flow<List<Song>>
+          '''))
+              if "sync" not in SKIP:
+                  edit(f"{A}/ui/screens/CloudSyncScreen.kt",
+                       ('import kotlinx.coroutines.launch\n', 'import kotlinx.coroutines.flow.first\nimport kotlinx.coroutines.launch\n'),
+                       ('''            Text("Application", style = MaterialTheme.typography.titleLarge)''', '''            Text("Nettoyage", style = MaterialTheme.typography.titleLarge)
+                      Text(
+                          "Vide une playlist (sans la supprimer) ou tes titres likés, pour repartir proprement après des imports.",
+                          style = MaterialTheme.typography.bodySmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                      var cleanTarget by remember { mutableStateOf<String?>(null) }
+                      var cleanPlaylists by remember { mutableStateOf<List<com.metrolist.shared.db.entities.PlaylistEntity>>(emptyList()) }
+                      LaunchedEffect(refresh) {
+                          cleanPlaylists =
+                              runCatching {
+                                  org.koin.core.context.GlobalContext
+                                      .get()
+                                      .get<com.metrolist.shared.db.MusicDatabase>()
+                                      .dao()
+                                      .allPlaylists()
+                                      .first()
+                                      .filter { it.browseId == null && it.isEditable }
+                              }.getOrDefault(emptyList())
+                      }
+                      OutlinedButton(onClick = { cleanTarget = "liked" }, modifier = Modifier.fillMaxWidth()) { Text("Vider les titres likés") }
+                      cleanPlaylists.forEach { p ->
+                          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                              Text(p.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                              TextButton(onClick = { cleanTarget = p.id }) { Text("Vider") }
+                          }
+                      }
+                      cleanTarget?.let { target ->
+                          AlertDialog(
+                              onDismissRequest = { cleanTarget = null },
+                              title = { Text(if (target == "liked") "Vider les titres likés ?" else "Vider cette playlist ?") },
+                              text = { Text("Tous les titres seront retirés. Cette action est définitive.") },
+                              confirmButton = {
+                                  TextButton(onClick = {
+                                      cleanTarget = null
+                                      run {
+                                          val db =
+                                              org.koin.core.context.GlobalContext
+                                                  .get()
+                                                  .get<com.metrolist.shared.db.MusicDatabase>()
+                                          if (target == "liked") db.dao().unlikeAllSongs() else db.dao().clearPlaylist(target)
+                                          "C'est vidé."
+                                      }
+                                  }) { Text("Vider", color = MaterialTheme.colorScheme.error) }
+                              },
+                              dismissButton = { TextButton(onClick = { cleanTarget = null }) { Text("Annuler") } },
+                          )
+                      }
+
+                      Text("Application", style = MaterialTheme.typography.titleLarge)'''))
 
           print("Toutes les modifications ont été appliquées.")
           PYEOF
@@ -4075,6 +4148,7 @@ jobs:
             grep -qE "SpotifyHome|screens/HomeContent" "$errs" && add home
             grep -qE "SpotifySearch|screens/SearchContent" "$errs" && add search
             if grep -qE "PlaylistImportManager" "$errs"; then add split; add match; add likes; fi
+            grep -qE "SongDao|unlikeAllSongs|clearPlaylist" "$errs" && add clear
             grep -qE "SongLikeState" "$errs" && add likes
             grep -qE "CloudSync|/sync/|AndroidManifest" "$errs" && add sync
             grep -qE "InstagramStory|/share/|BansiLikeSheet|BansiShare" "$errs" && add story
